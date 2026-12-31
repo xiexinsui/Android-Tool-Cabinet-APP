@@ -2,6 +2,27 @@
 
 每次推送在顶部追加一条，分类用「新增 / 修改 / 修复 / 移除」。提交信息主题与本文件对应条目保持一致。
 
+## 文档与许可 — 2026-12-31（不产出 APK，`version.properties` 保持 2.0.90 / 133）
+
+仓库在 GitHub 与 Gitee 两边都改名为 `Android-Tool-Cabinet-APP`，把引用对齐；APK 产物名换成 ASCII；并按上一轮盘点的结论给工程补上自己的开源许可。**功能代码一行没改。**
+
+### 新增
+
+- **`LICENSE`（Apache-2.0 全文，202 行）**——此前仓库里没有任何许可声明，默认即「保留所有权利」：别人能看、能 fork，却没有使用的权利。选 Apache-2.0 的理由是它与本工程依赖集合里每一种许可都相容——Apache-2.0 代码可组合、MPL-2.0 允许作为 Larger Work 分发、desugar_jdk_libs 的 Classpath Exception 本就为链接场景而设——且带显式专利授权，FreeRDP / OpenSSL 这类协议实现正好用得上。文件取自 apache.org 官方原文，只把附录里的 `Copyright [yyyy] [name of copyright owner]` 填成 `Copyright 2026 xiexinsui`（工程首末提交都在 2026 年），逐行 diff 过，除此之外与原文完全一致
+- **README「许可」一节**补上本工程自身的许可与 `LICENSE` 链接；原先只交代第三方组件，没说自己的
+
+### 修改
+
+- **APK 产物名 `工具箱-<版本>.apk` → `ToolKit-<版本>.apk`**（`app/build.gradle:92-99`）：GitHub 上传 Release 附件时会把中文前缀吃掉，v2.0.90 第一次就传成了 `-2.0.90.apk`，只能删掉重传成 ASCII 名。改成 ASCII 前缀后，构建产物与平台上的名字天然一致，不必再事后改名
+- **仓库改名的引用对齐**：`git remote` 的 origin / gitee 两条，与 README 下载表的两处链接。**已发布 Release 正文里的旧链接不动**——GitHub 与 Gitee 对改名仓库都会重定向，为这个再调一次 API 不划算
+- 文档里 5 处产物名引用同步（README 2 处、`docs/构建与安装.md` 3 处：debug 产物、release 产物、`adb install` 示例）。CHANGELOG 的历史条目保持原样，那些记的是当时真实产出的名字
+
+### 验证
+
+- `git ls-remote` 两个远端都通、都在 `e50dc6d`；`git check-attr` 确认 `LICENSE` 命中 `.gitattributes` 的 `* text=auto`，库内是 LF
+- `LICENSE` 与 `https://www.apache.org/licenses/LICENSE-2.0.txt` 逐行 diff：**只有第 190 行版权样板一处差异**，纯 ASCII，11,340 字节
+- **未做**：本轮不产出 APK，所以没有装机回归；`version.properties` 保持 133 / 2.0.90。下一次 `assembleRelease` 会自增成 134 / 2.0.91 并产出 `ToolKit-2.0.91.apk`——别为了「验一下」去跑构建，那会白白吃掉一格版本号（判定在 `app/build.gradle:16-28`）
+
 ## v2.0.90 — 2026-12-31
 
 这一版不改功能代码，是把 v2.0.89 那轮修复**发出去**：文档按用途拆开，并第一次把签名好的 release 包挂到 GitHub 与 Gitee 的 Releases 上。

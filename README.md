@@ -25,10 +25,10 @@
 
 | | 地址 |
 | --- | --- |
-| GitHub Releases | <https://github.com/xiexinsui/Android-tool-cabinet-APP/releases> |
-| Gitee Releases | <https://gitee.com/xiexinsui/android-tool-cabinet-app/releases> |
+| GitHub Releases | <https://github.com/xiexinsui/Android-Tool-Cabinet-APP/releases> |
+| Gitee Releases | <https://gitee.com/xiexinsui/Android-Tool-Cabinet-APP/releases> |
 
-每个 Release 附 `工具箱-<版本>.apk`（release 签名，v2 签名方案）与 SHA-256 校验值。
+每个 Release 附 `ToolKit-<版本>.apk`（release 签名，v2 签名方案）与 SHA-256 校验值。
 
 > **从 debug 包升级请先卸载**：release 与 debug 签名不同，直接覆盖安装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。
 
@@ -40,7 +40,7 @@ bash third_party/build-android.sh
 
 # 2. 再打 APK
 ./gradlew assembleRelease     # 或 assembleDebug
-# 产物：app/build/outputs/apk/release/工具箱-<版本>.apk
+# 产物：app/build/outputs/apk/release/ToolKit-<版本>.apk
 ```
 
 环境要求、签名配置、镜像说明与常见安装问题见 [docs/构建与安装.md](docs/构建与安装.md)。
@@ -91,5 +91,7 @@ bash third_party/build-android.sh
 - **USB 功能只能真机验证**：模拟器没有 USB 宿主，固件下载必须在带 OTG 的实机上测
 
 ## 许可
+
+本工程以 **Apache License 2.0** 发布，全文见 [LICENSE](LICENSE)。
 
 第三方组件的许可以「依赖与开源项目」一节为准；LGPL（jcifs-ng）与 GPLv2 + Classpath Exception（desugar_jdk_libs）的合规方式见 [docs/功能详解.md](docs/功能详解.md#依赖)。

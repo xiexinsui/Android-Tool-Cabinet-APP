@@ -89,11 +89,12 @@ android {
     }
 }
 
-// APK 文件名带上版本：工具箱-1.31.apk（AGP 9 的 VariantOutput.outputFileName）
+// APK 文件名带上版本：ToolKit-2.0.90.apk（AGP 9 的 VariantOutput.outputFileName）
+// 用 ASCII 前缀，避免某些平台上传附件时吃掉中文字符
 androidComponents {
     onVariants(selector().all()) { variant ->
         variant.outputs.forEach { output ->
-            output.outputFileName.set("工具箱-${output.versionName.get()}.apk")
+            output.outputFileName.set("ToolKit-${output.versionName.get()}.apk")
         }
     }
 }
