@@ -10,16 +10,22 @@
 
 package com.freerdp.freerdpcore.presentation;
 
+import android.os.Build;
 import android.os.FileObserver;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import java.io.File;
 
 /**
  * Watches /sdcard/Download for new rdp_print_*.pdf files written by the printer backend.
  * Fires onPrintJobComplete when the file is fully written (CLOSE_WRITE event).
+ *
+ * FileObserver 是 API 29 才有的，调用方（GlobalApp）已按 SDK_INT >= Q 做了守卫，
+ * 这里的 @RequiresApi 让 lint 能顺着守卫确认安全，也挡住未来别处不加判断直接 new。
  */
+@RequiresApi(Build.VERSION_CODES.Q)
 public class PrintJobMonitor extends FileObserver
 {
 	public interface Listener

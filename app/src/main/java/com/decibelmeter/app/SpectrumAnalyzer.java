@@ -22,11 +22,16 @@ class SpectrumAnalyzer {
     /** 一个倍频程的 1/6 次方，用于由中心频率求频段上下边界。 */
     private static final double OCTAVE_HALF = Math.pow(2.0, 1.0 / 6.0);
 
+    /** 主音频率判定里，峰要高出幅谱均值这么多倍，否则当噪声。 */
+    private static final double DOMINANT_MIN_RATIO = 4.0;
+
     private final int size;
+    private final int rateHz;
     private final double[] re;
     private final double[] im;
     private final double[] window;
     private final double[] binEnergy;
+    private final double[] binMag;
     private final int[] bandLowBin;
     private final int[] bandHighBin;
 
@@ -39,10 +44,12 @@ class SpectrumAnalyzer {
             throw new IllegalArgumentException("fftSize must be a power of two");
         }
         size = fftSize;
+        rateHz = sampleRate;
         re = new double[size];
         im = new double[size];
         window = new double[size];
         binEnergy = new double[size / 2];
+        binMag = new double[size / 2];
 
         for (int i = 0; i < size; i++) {
             // 升余弦（Hann）窗：中间为 1，两端平滑降到 0。
@@ -123,6 +130,62 @@ class SpectrumAnalyzer {
                     : -120.0;
         }
         return bands;
+    }
+
+    /**
+     * 主音频率（Hz），含亚频点修正；信号里没有明显单频成分时返回 NaN。
+     *
+     * 给「声音回路延时」页显示频率用，与倍频程频段无关。抛物线插值加在幅值上而非能量上：
+     * 关心的是幅值峰位。要求信号在窗内近似平稳，否则报出来的是几个成分的平均值。
+     *
+     * 暂存数组不是线程安全的——一个实例只给一个线程用。
+     */
+    double dominantHz(short[] samples, int length) {
+        int count = Math.min(length, size);
+        if (count < 32) {
+            return Double.NaN;
+        }
+        for (int i = 0; i < count; i++) {
+            re[i] = samples[i] * window[i];
+            im[i] = 0;
+        }
+        for (int i = count; i < size; i++) {
+            re[i] = 0;
+            im[i] = 0;
+        }
+        transform(re, im);
+
+        int half = size / 2;
+        double peak = 0;
+        int peakBin = -1;
+        double sum = 0;
+        for (int k = 1; k < half; k++) {
+            double mag = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+            binMag[k - 1] = mag;
+            sum += mag;
+            if (mag > peak) {
+                peak = mag;
+                peakBin = k;
+            }
+        }
+        // 白噪声的幅谱是平的，peak/mean 只有一点多；真正的单频成分要高出一个量级
+        if (peakBin <= 1 || peak <= 0 || peak < (sum / (half - 1)) * DOMINANT_MIN_RATIO) {
+            return Double.NaN;
+        }
+        double delta = 0;
+        if (peakBin > 1 && peakBin < half - 1) {
+            double y0 = binMag[peakBin - 2];
+            double y1 = binMag[peakBin - 1];
+            double y2 = binMag[peakBin];
+            double den = y0 - 2 * y1 + y2;
+            if (den != 0) {
+                delta = 0.5 * (y0 - y2) / den;
+                if (delta < -0.5 || delta > 0.5) {
+                    delta = 0;
+                }
+            }
+        }
+        return (peakBin + delta) * rateHz / (double) size;
     }
 
     /**

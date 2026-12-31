@@ -581,7 +581,8 @@ public class IspActivity extends BaseActivity {
     // ---------------- 固件文件 ----------------
 
     // 文件选择/保存用经典的 startActivityForResult：官方推荐的 ActivityResultLauncher 在
-    // androidx.activity 里，本工程刻意不引入 AndroidX，因此这里的过时提示是有意保留的。
+    // androidx.activity 里，这一页刻意不引入 AndroidX（全工程只有共享那几页用了），
+    // 因此这里的过时提示是有意保留的。
     @SuppressWarnings("deprecation")
     private void pickFirmware() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -610,60 +611,79 @@ public class IspActivity extends BaseActivity {
         }
     }
 
-    /** 读入固件文件：按扩展名区分 BIN 和 Intel HEX（HEX 自带地址，BIN 用界面填写的起始地址）。 */
+    /**
+     * 读入固件文件：按扩展名区分 BIN 和 Intel HEX（HEX 自带地址，BIN 用界面填写的起始地址）。
+     *
+     * 读与解析都挪到 [executor] 上：8 MB 的 BIN 要整片读进内存，HEX 还得先摊成一个等长的字符串
+     * 再逐行解析，压在主线程上就是几秒的界面冻结。界面上才有的东西（起始地址输入框）先在主线程
+     * 取好再传进去。
+     */
     private void loadFirmware(Uri uri) {
+        final long start = parseAddress(etBinAddr.getText().toString());
+        executor.execute(() -> loadFirmware(uri, start));
+    }
+
+    /** [executor] 上的读 + 解析；凡是碰界面的都回主线程做。 */
+    private void loadFirmware(Uri uri, long start) {
+        final String name = displayName(uri);
+        final String lower = name.toLowerCase(Locale.US);
         byte[] bytes;
         try {
             bytes = readAll(uri);
         } catch (Exception e) {
             String reason = e.getMessage() == null ? e.toString() : e.getMessage();
             appendLog(IspLog.LEVEL_ERROR, getString(R.string.isp_file_read_failed, reason));
-            // 从最近列表进来时文件可能已被删除或授权被撤销，顺手把它清掉
-            if (removeRecent(uri)) {
-                toast(getString(R.string.isp_recent_missing, displayName(uri)));
-                renderRecents();
-            }
+            runOnUiThread(() -> {
+                // 从最近列表进来时文件可能已被删除或授权被撤销，顺手把它清掉
+                if (removeRecent(uri)) {
+                    toast(getString(R.string.isp_recent_missing, displayName(uri)));
+                    renderRecents();
+                }
+            });
             return;
         }
-        String name = displayName(uri);
-        firmwareName = name;
-        boolean isHex = name.toLowerCase(Locale.US).endsWith(".hex");
-        try {
-            if (isHex) {
-                firmware = FirmwareImage.parseIntelHex(
+        final FirmwareImage image;
+        if (lower.endsWith(".hex")) {
+            try {
+                image = FirmwareImage.parseIntelHex(
                         new String(bytes, StandardCharsets.US_ASCII));
-            } else if (name.toLowerCase(Locale.US).endsWith(".bin")) {
-                if (bytes.length == 0) {
-                    toast(getString(R.string.isp_bin_empty));
-                    return;
-                }
-                if (bytes.length > 8 * 1024 * 1024) {
-                    toast(getString(R.string.isp_bin_too_large, bytes.length));
-                    return;
-                }
-                long start = parseAddress(etBinAddr.getText().toString());
-                if (start < 0) {
-                    toast(getString(R.string.isp_invalid_addr));
-                    return;
-                }
-                firmware = FirmwareImage.fromBin(bytes, start);
-            } else {
-                firmware = null;
-                toast(getString(R.string.isp_unsupported_format));
-                appendLog(IspLog.LEVEL_ERROR, getString(R.string.isp_unsupported_format)
-                        + " " + name);
+            } catch (FirmwareImage.HexFormatException e) {
+                final String message = hexErrorMessage(e);
+                runOnUiThread(() -> {
+                    firmware = null;
+                    toast(message);
+                    appendLog(IspLog.LEVEL_ERROR, message);
+                });
                 return;
             }
-        } catch (FirmwareImage.HexFormatException e) {
-            firmware = null;
-            String message = hexErrorMessage(e);
-            toast(message);
-            appendLog(IspLog.LEVEL_ERROR, message);
+        } else if (lower.endsWith(".bin")) {
+            if (bytes.length == 0) {
+                runOnUiThread(() -> toast(getString(R.string.isp_bin_empty)));
+                return;
+            }
+            if (bytes.length > 8 * 1024 * 1024) {
+                final int size = bytes.length;
+                runOnUiThread(() -> toast(getString(R.string.isp_bin_too_large, size)));
+                return;
+            }
+            if (start < 0) {
+                runOnUiThread(() -> toast(getString(R.string.isp_invalid_addr)));
+                return;
+            }
+            image = FirmwareImage.fromBin(bytes, start);
+        } else {
+            appendLog(IspLog.LEVEL_ERROR, getString(R.string.isp_unsupported_format) + " " + name);
+            runOnUiThread(() -> toast(getString(R.string.isp_unsupported_format)));
             return;
         }
-        refreshFirmwareLabel();
-        rememberFirmware(uri, bytes.length);
-        appendLog(IspLog.LEVEL_SUCCESS, "固件已加载: " + firmwareName);
+        // 名字与镜像一起落地：以前是先改名字再解析，中途失败就留下「名字是新的、镜像是旧的」
+        runOnUiThread(() -> {
+            firmware = image;
+            firmwareName = name;
+            refreshFirmwareLabel();
+            rememberFirmware(uri, bytes.length);
+            appendLog(IspLog.LEVEL_SUCCESS, "固件已加载: " + firmwareName);
+        });
     }
 
     // ---------------- 最近打开的固件 ----------------
@@ -878,23 +898,28 @@ public class IspActivity extends BaseActivity {
 
     /** 把读回的 Flash 写成 Intel HEX 文件（用 SAF 创建，用户选保存位置）。 */
     private void saveFlashImage(Uri uri) {
-        FirmwareImage image = readBackImage;
+        final FirmwareImage image = readBackImage;
         readBackImage = null;
         if (image == null) {
             return;
         }
-        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-            if (out == null) {
-                throw new IllegalStateException("null stream");
+        // toIntelHex 会把整片 Flash 摊成体积约 4 倍的大字符串（8 MB 的片子就是几十 MB），
+        // 再加一段写出去，全压在主线程上就是好几秒的冻结。取名字也只查一次 provider
+        executor.execute(() -> {
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) {
+                    throw new IllegalStateException("null stream");
+                }
+                out.write(image.toIntelHex().getBytes(StandardCharsets.US_ASCII));
+                final int kb = (int) (image.totalBytes() / 1024);
+                final String saved = displayName(uri);
+                appendLog(IspLog.LEVEL_SUCCESS, "Flash 已保存: " + saved);
+                runOnUiThread(() -> toast(getString(R.string.isp_read_flash_saved, saved, kb)));
+            } catch (Exception e) {
+                appendLog(IspLog.LEVEL_ERROR, getString(R.string.isp_read_flash_failed)
+                        + ": " + e.getMessage());
             }
-            out.write(image.toIntelHex().getBytes(StandardCharsets.US_ASCII));
-            int kb = (int) (image.totalBytes() / 1024);
-            toast(getString(R.string.isp_read_flash_saved, displayName(uri), kb));
-            appendLog(IspLog.LEVEL_SUCCESS, "Flash 已保存: " + displayName(uri));
-        } catch (Exception e) {
-            appendLog(IspLog.LEVEL_ERROR, getString(R.string.isp_read_flash_failed)
-                    + ": " + e.getMessage());
-        }
+        });
     }
 
     private FirmwareImage readBackImage;

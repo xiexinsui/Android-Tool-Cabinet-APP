@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.RandomAccessFile
 
 /**
  * 下载落点。
@@ -278,8 +279,16 @@ abstract class DownloadSink {
 
         override val token: String get() = "file:" + file.absolutePath
 
-        override fun openAt(offset: Long): OutputStream =
-                FileOutputStream(file, offset > 0)
+        override fun openAt(offset: Long): OutputStream {
+            val raf = RandomAccessFile(file, "rw")
+            // 起点按文件实际长度夹一次，并且把超出起点的部分截掉：doneBytes 是 1.5 s 节流落盘的，
+            // 可能落后于磁盘。用追加模式的话，进程在「已写入」与「已存档」之间被杀就会从 EOF
+            // 之后接着写，最后核对总字节数永远对不上，这条任务再也传不完。
+            val at = minOf(offset, raf.length())
+            raf.setLength(at)
+            raf.seek(at)
+            return RafStream(raf)
+        }
 
         override fun resumableBytes(): Long = if (file.isFile) file.length() else 0
 
@@ -327,5 +336,28 @@ private class PfdStream(
         runCatching { out.flush() }
         runCatching { out.close() }
         runCatching { pfd.close() }
+    }
+}
+
+/**
+ * [RandomAccessFile] 的输出流外壳（私有目录那条路的续传用）。
+ *
+ * RandomAccessFile 实现的是 DataOutput 而不是 OutputStream，接口对不上；这里只暴露写与关，
+ * 位置在构造之前就已经 seek 到位，流本身不再动它。
+ */
+private class RafStream(
+        private val raf: RandomAccessFile,
+) : OutputStream() {
+
+    override fun write(byte: Int) = raf.write(byte)
+
+    override fun write(bytes: ByteArray) = raf.write(bytes)
+
+    override fun write(bytes: ByteArray, offset: Int, length: Int) = raf.write(bytes, offset, length)
+
+    override fun flush() {}
+
+    override fun close() {
+        runCatching { raf.close() }
     }
 }

@@ -42,6 +42,9 @@ public class ToolBoxActivity extends BaseActivity {
         setTitle(R.string.app_name);
 
         tools.add(new Tool(R.string.title_decibel, MainActivity.class));
+        // 回路延时跟分贝仪都用麦克风，但问题不一样：分贝仪问「多大声」，这里问「多久到」。
+        // 分开列是因为选设备与看统计的界面完全不同，合在一页反而两边都放不下
+        tools.add(new Tool(R.string.title_latency, LatencyActivity.class));
         tools.add(new Tool(R.string.title_dns, DnsActivity.class));
         tools.add(new Tool(R.string.title_isp, IspActivity.class));
         // 局域网扫描、共享文件夹、远程桌面合成一个入口：三者面向的是同一批设备，

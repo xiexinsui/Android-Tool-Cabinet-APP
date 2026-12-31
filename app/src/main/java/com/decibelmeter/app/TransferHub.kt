@@ -4,7 +4,12 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,11 +129,42 @@ object TransferHub {
     private const val PERSIST_MS = 1_500L
     private const val MAX_JOBS = 12
 
+    /** 等 [linker] 把连接取回来的上限：acquire 自己带连接超时的，这里只是兜底不给它无限等。 */
+    private const val LINK_WAIT_S = 60L
+    private const val LINK_TIMEOUT = "连接这台机器超时"
+
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newFixedThreadPool(2)
+
+    /**
+     * 取连接专用的串行队列。
+     *
+     * [SmbHub.acquire] 在需要新建连接时会走名称解析与登录，在主线程调用就是
+     * NetworkOnMainThreadException（它自己的注释也这么写）。以前 pin 是在 submit 里当场
+     * acquire 的，失败还被 runCatching 咽掉，所以这个异常只表现为「任务莫名其妙失败」。
+     */
+    private val linker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "smb-link").apply { isDaemon = true }
+    }
+
     private val jobs = LinkedHashMap<Long, Job>()
     private var nextId = 1L
+
+    /** 钉住这台机器的任务数（只在主线程改）。 */
     private val hostPins = HashMap<String, Int>()
+
+    /**
+     * 在这台机器上**已经派出去**的 [SmbHub] acquire 次数（只在主线程改）。
+     *
+     * 和 [hostPins] 分开记是因为两者可以不相等：[hostPins] 按任务数记，而这里按
+     * [hostLink] 里真正建出来的 future 数记——同一台机器的多个任务共用一条 future，
+     * 也就只算一次 acquire。还连接时只能还这个数，还多了就把浏览页那份扣掉了。
+     * acquire 失败的那次由 [dropPin] 还回去。
+     */
+    private val hostHeld = HashMap<String, Int>()
+
+    /** 每台机器一条 acquire future（只在主线程改）：同机器的多个任务共用一次登录。 */
+    private val hostLink = HashMap<String, Future<SmbLink>>()
 
     private val _views = MutableStateFlow<List<TransferJobView>>(emptyList())
     val views: StateFlow<List<TransferJobView>> = _views
@@ -199,10 +235,10 @@ object TransferHub {
         job.message = null
         job.startedAt = 0
         job.finishedAt = 0
-        pin(context, job.host)
+        val link = pin(job.host, context.applicationContext)
         SmbTransferService.ensure(context)
         publish()
-        start(job)
+        start(job, link)
     }
 
     /** 清掉已完成/失败/取消的记录；失败下载的半截文件也一并删掉。 */
@@ -223,100 +259,185 @@ object TransferHub {
     }
 
     private fun submit(context: Context, job: Job) {
-        pin(context, job.host)
+        val link = pin(job.host, context.applicationContext)
         SmbTransferService.ensure(context)
         jobs[job.id] = job
         trim()
         publish()
-        start(job)
+        start(job, link)
     }
 
-    private fun start(job: Job) {
+    private fun start(job: Job, link: Future<SmbLink>) {
         pool.execute {
-            main.post {
-                if (!job.cancel.get() && job.state == TransferState.QUEUED) {
-                    job.state = TransferState.RUNNING
-                    job.startedAt = SystemClock.elapsedRealtime()
-                    publish()
-                }
-            }
-            // 开工前先落一条存档：真要在第一个字节之前被杀，也能从 0 接着下
-            job.persistResume(true)
-            val progress = object : SmbClient.Progress {
-                override fun isCancelled(): Boolean = job.cancel.get()
-
-                override fun onProgress(done: Long, total: Long) {
-                    job.doneBytes = done
-                    job.total = total
-                    job.persistResume(false)
-                    // 每 64 KB 回一次会让整页快照一秒重建几十遍；按 100 ms 推，最后一个字节必推
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - job.lastPush < PROGRESS_PUSH_MS &&
-                            (total <= 0 || done < total)) {
-                        return
-                    }
-                    job.lastPush = now
-                    main.post { publish() }
-                }
-            }
-            var value: Any? = null
+            // 先等到这台机器的连接真的钉住，再决定要不要动手：acquire 在需要新建连接时要走
+            // 名称解析与登录，这一步必须在[linker]里做而不能在 submit 的调用线程上做。
+            // 拿不到连接就让任务带着真实原因失败，而不是让它对着一条不存在的连接跑。
             var failure: String? = null
             try {
-                // 下载走 DownloadSpec（起点取自任务自己记录的 doneBytes，重试时天然续传）；
-                // 其它动作就是一段普通闭包
-                value = job.download?.run(job.doneBytes, progress) ?: job.body(progress)
+                link.get(LINK_WAIT_S, TimeUnit.SECONDS)
             } catch (e: Exception) {
-                failure = job.describe(e)
+                if (e is TimeoutException) {
+                    // 超时不等于 acquire 失败：那条 future 还在 linker 上跑，可能稍后才连上，
+                    // 引用也就算还派出去了。所以这里只让本条任务失败，不动 pin 的账——
+                    // 连接真建起来了就留给后面共用它的任务，没建起来则由 unpin 归零时一并还掉。
+                    main.post { finish(job, TransferState.FAILED, LINK_TIMEOUT, null) }
+                    return@execute
+                }
+                val cause = if (e is ExecutionException) e.cause ?: e else e
+                failure = if (cause is Exception) {
+                    job.describe(cause)
+                } else {
+                    // 真有个 Error 之类的 Throwable 也要能说出个所以然，
+                    // 不能让它变成一个空消息的失败
+                    job.describe(java.io.IOException(cause.toString(), cause))
+                }
+            }
+            if (failure != null) {
+                main.post { dropPin(job.host, link) }
+            }
+
+            // 排队期间被取消：一个字节都不该碰。任务体是删除/改名/新建这类一次性 RPC，
+            // 它们不看 Progress，所以下面这一关不拦就等于「用户明明点了取消，共享上的文件还是没了」
+            if (failure == null && job.cancel.get()) {
+                main.post { finish(job, TransferState.CANCELED, null, null) }
+                return@execute
+            }
+
+            if (failure == null) {
+                main.post {
+                    if (job.state == TransferState.QUEUED) {
+                        job.state = TransferState.RUNNING
+                        job.startedAt = SystemClock.elapsedRealtime()
+                        publish()
+                    }
+                }
+            }
+
+            var value: Any? = null
+            if (failure == null) {
+                // 开工前先落一条存档：真要在第一个字节之前被杀，也能从 0 接着下
+                job.persistResume(true)
+                val progress = object : SmbClient.Progress {
+                    override fun isCancelled(): Boolean = job.cancel.get()
+
+                    override fun onProgress(done: Long, total: Long) {
+                        job.doneBytes = done
+                        job.total = total
+                        job.persistResume(false)
+                        // 每 64 KB 回一次会让整页快照一秒重建几十遍；按 100 ms 推，最后一个字节必推
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - job.lastPush < PROGRESS_PUSH_MS &&
+                                (total <= 0 || done < total)) {
+                            return
+                        }
+                        job.lastPush = now
+                        main.post { publish() }
+                    }
+                }
+                try {
+                    // 下载走 DownloadSpec（起点取自任务自己记录的 doneBytes，重试时天然续传）；
+                    // 其它动作就是一段普通闭包
+                    value = job.download?.run(job.doneBytes, progress) ?: job.body(progress)
+                } catch (e: Exception) {
+                    failure = job.describe(e)
+                }
             }
             val outcome = value
             val error = failure
             val cancelled = job.cancel.get()
             main.post {
-                job.state = when {
+                finish(job, when {
                     cancelled -> TransferState.CANCELED
                     error != null -> TransferState.FAILED
                     else -> TransferState.DONE
-                }
-                // 只有真正完成才把进度顶到 100%。**取消/失败时不能顶**：
-                // doneBytes 同时是续传起点，顶成 total 会让重试从文件末尾开始读，
-                // 瞬间「完成」而文件其实只有一半（真机上就是这么丢掉 700 MB 的）
-                if (job.state == TransferState.DONE && job.total > 0) {
-                    job.doneBytes = job.total
-                }
-                job.message = error
-                job.finishedAt = SystemClock.elapsedRealtime()
-                if (job.state == TransferState.DONE) {
-                    job.forgetResume()
-                } else {
-                    // 失败/取消也记一次：这次活着的重试走 retry，下次启动走存档
-                    job.persistResume(true)
-                }
-                publish()
-                unpin(job.host)
-                if (job.state == TransferState.DONE) {
-                    job.done(outcome)
-                }
+                }, error, outcome)
             }
         }
     }
 
-    /** 把连接钉住：任务要活过发起它的页面。 */
-    private fun pin(context: Context, host: String) {
-        val refs = hostPins[host] ?: 0
-        if (refs == 0) {
-            runCatching { SmbHub.acquire(context, host, host) }
+    /**
+     * 任务的唯一出口：定状态、落存档、还连接引用。只在主线程调用。
+     *
+     * 进度只在真正完成时才顶到 100%。**取消/失败时不能顶**：doneBytes 同时是续传起点，
+     * 顶成 total 会让重试从文件末尾开始读，瞬间「完成」而文件其实只有一半
+     * （真机上就是这么丢掉 700 MB 的）。
+     */
+    private fun finish(job: Job, state: TransferState, error: String?, outcome: Any?) {
+        job.state = state
+        if (state == TransferState.DONE && job.total > 0) {
+            job.doneBytes = job.total
         }
-        hostPins[host] = refs + 1
+        job.message = error
+        job.finishedAt = SystemClock.elapsedRealtime()
+        if (state == TransferState.DONE) {
+            job.forgetResume()
+        } else {
+            // 失败/取消也记一次：这次活着的重试走 retry，下次启动走存档
+            job.persistResume(true)
+        }
+        publish()
+        unpin(job.host)
+        if (state == TransferState.DONE) {
+            job.done(outcome)
+        }
     }
 
+    /**
+     * 钉住这台机器的连接：任务要活过发起它的页面（队列没跑完用户就退出页面是很常见的）。
+     *
+     * 主线程只记账并取回一条 future，真正的 acquire 在 [linker] 上做。**只有 future 建出来了
+     * 才记账**：acquire 失败也记 1 的话，任务终态的 [unpin] 会去 release 一次从没拿到过的
+     * 引用，把浏览页自己那份扣穿、连带关掉正在用的连接。
+     */
+    private fun pin(host: String, app: Context): Future<SmbLink> {
+        hostPins[host] = (hostPins[host] ?: 0) + 1
+        val cached = hostLink[host]
+        // 上一条已经失败过的 future 不能复用：复用会让这条任务直接带着上一次的失败原因收场，
+        // 而它本该自己重新登录一次。
+        if (cached != null && !(cached.isDone && !cached.isCancelled &&
+                        runCatching { cached.get() }.isSuccess)) {
+            hostLink.remove(host)
+        }
+        if (hostLink.containsKey(host)) {
+            return hostLink.getValue(host)
+        }
+        val future = linker.submit(Callable { SmbHub.acquire(app, host, host) })
+        hostLink[host] = future
+        // 引用数按**真正会去 acquire 的次数**记，不是按任务数：同一台机器的多个任务共用上面
+        // 这一条 future，也就只算一次。按任务数记会让 unpin 多还几次，把浏览页自己那份扣穿。
+        hostHeld[host] = (hostHeld[host] ?: 0) + 1
+        return future
+    }
+
+    /**
+     * acquire 失败：这次没拿到引用，所以把 [pin] 记的那一笔还回去，并让下次提交重新登录。
+     *
+     * 只在 [failed] 仍然是当前那条 future 时才清 [hostLink]——同机器的其它任务可能已经
+     * 换上了新的 future，按主机名一律抹掉会把它们的账一起清掉。
+     */
+    private fun dropPin(host: String, failed: Future<SmbLink>) {
+        if (hostLink[host] === failed) {
+            hostLink.remove(host)
+        }
+        val left = (hostHeld[host] ?: 1) - 1
+        if (left > 0) {
+            hostHeld[host] = left
+        } else {
+            hostHeld.remove(host)
+        }
+    }
+
+    /** 引用减一；归零时把这台机器上真正拿到过的那几个 hub 引用还掉。 */
     private fun unpin(host: String) {
         val refs = (hostPins[host] ?: 1) - 1
-        if (refs <= 0) {
-            hostPins.remove(host)
-            SmbHub.release(host)
-        } else {
+        if (refs > 0) {
             hostPins[host] = refs
+            return
         }
+        hostPins.remove(host)
+        hostLink.remove(host)
+        val held = hostHeld.remove(host) ?: 0
+        repeat(held) { SmbHub.release(host) }
     }
 
     /** 完成的任务最多留 [MAX_JOBS] 条，超出的从最老的开始丢。 */

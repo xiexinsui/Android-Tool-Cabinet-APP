@@ -189,6 +189,32 @@ final class LanDevices {
         return movedFrom;
     }
 
+    /**
+     * 按 IP 批量补网卡地址：只改已存在记录的 mac，不新增、不删除、不碰名称与收藏标记。
+     * 不能走 {@link #save}——它对「既不收藏也不手动」的条目是删除语义，把扫描出来的设备
+     * 顺手存一次就会整条消失。
+     */
+    void putMacs(Map<String, String> macsByIp) {
+        if (macsByIp == null || macsByIp.isEmpty()) {
+            return;
+        }
+        List<Saved> items = loadAll();
+        boolean changed = false;
+        for (int i = 0; i < items.size(); i++) {
+            Saved item = items.get(i);
+            String mac = macsByIp.get(item.ip);
+            if (mac == null || mac.equalsIgnoreCase(item.mac)) {
+                continue;
+            }
+            items.set(i, new Saved(item.ip, item.name, mac,
+                    item.favorite, item.manual, item.lastSeen));
+            changed = true;
+        }
+        if (changed) {
+            write(items);
+        }
+    }
+
     /** 已存记录在这个 IP 上看到的 MAC；没有记录或记录里没 MAC 时返回 null。 */
     String macFor(String ip) {
         for (Saved item : loadAll()) {

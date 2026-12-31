@@ -6,7 +6,6 @@ import android.content.SharedPreferences;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Bundle;
-import android.text.TextUtils;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.AdapterView;
@@ -153,29 +152,7 @@ public class MainActivity extends BaseActivity implements NoiseMeter.Listener {
     }
 
     private String deviceLabel(AudioDeviceInfo d) {
-        String type;
-        switch (d.getType()) {
-            case AudioDeviceInfo.TYPE_BUILTIN_MIC: type = getString(R.string.type_builtin_mic); break;
-            case AudioDeviceInfo.TYPE_WIRED_HEADSET: type = getString(R.string.type_wired_headset); break;
-            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES: type = getString(R.string.type_wired_headphones); break;
-            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: type = getString(R.string.type_bluetooth_sco); break;
-            case AudioDeviceInfo.TYPE_BLE_HEADSET: type = getString(R.string.type_ble_headset); break;
-            case AudioDeviceInfo.TYPE_BLE_SPEAKER: type = getString(R.string.type_ble_speaker); break;
-            case AudioDeviceInfo.TYPE_USB_HEADSET: type = getString(R.string.type_usb_headset); break;
-            case AudioDeviceInfo.TYPE_USB_DEVICE: type = getString(R.string.type_usb_device); break;
-            case AudioDeviceInfo.TYPE_USB_ACCESSORY: type = getString(R.string.type_usb_accessory); break;
-            case AudioDeviceInfo.TYPE_FM_TUNER: type = getString(R.string.type_fm); break;
-            case AudioDeviceInfo.TYPE_TV_TUNER: type = getString(R.string.type_tv); break;
-            case AudioDeviceInfo.TYPE_TELEPHONY: type = getString(R.string.type_telephony); break;
-            case AudioDeviceInfo.TYPE_AUX_LINE: type = getString(R.string.type_aux_line); break;
-            case AudioDeviceInfo.TYPE_REMOTE_SUBMIX: type = getString(R.string.type_remote_submix); break;
-            case AudioDeviceInfo.TYPE_HDMI:
-            case AudioDeviceInfo.TYPE_HDMI_ARC:
-            case AudioDeviceInfo.TYPE_HDMI_EARC: type = getString(R.string.type_hdmi); break;
-            default: type = getString(R.string.type_unknown, d.getType()); break;
-        }
-        CharSequence product = d.getProductName();
-        return TextUtils.isEmpty(product) ? type : type + " · " + product;
+        return DeviceLabels.of(this, d);
     }
 
     private AudioDeviceInfo selectedDevice() {

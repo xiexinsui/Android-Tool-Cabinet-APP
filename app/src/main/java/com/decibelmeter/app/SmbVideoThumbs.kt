@@ -36,9 +36,6 @@ object SmbVideoThumbs {
     private val workers = Executors.newFixedThreadPool(2)
     private val pending = Collections.synchronizedSet(HashSet<String>())
 
-    /** 外部（预览页）也用它判断「这个键已经在算了」，避免两边重复起服务。 */
-    fun has(key: String): Boolean = memory.get(key) != null
-
     /**
      * 取一帧。命中缓存直接返回，否则登记一次后台抽取并通过 [onReady] 回调（回调在任意线程）。
      *
@@ -50,20 +47,21 @@ object SmbVideoThumbs {
             onReady(it)
             return
         }
-        val disk = SmbSourceCache.get(context, key)
-        if (disk != null) {
-            val fromDisk = decode(disk.absolutePath)
-            if (fromDisk != null) {
-                memory.put(key, fromDisk)
-                onReady(fromDisk)
-                return
-            }
-        }
         if (!pending.add(key)) {
             return
         }
         val app = context.applicationContext
         workers.execute {
+            // 磁盘命中也要解码，而解码是几十毫秒的 CPU 活：调用方是 Compose 的组合线程，
+            // 在这儿同步解就是一屏十几个视频连着解，界面直接掉帧。所以整段挪进 workers，
+            // 缓存文件坏了就顺势往下抽一帧（跟以前「解不出来就当没缓存」一致）
+            val cached = SmbSourceCache.get(app, key)?.let { decode(it.absolutePath) }
+            if (cached != null) {
+                pending.remove(key)
+                memory.put(key, cached)
+                onReady(cached)
+                return@execute
+            }
             val frame = try {
                 grab(app, link, path)
             } catch (e: Exception) {
@@ -76,15 +74,6 @@ object SmbVideoThumbs {
             }
             onReady(frame)
         }
-    }
-
-    /** 同步取（预览页给播放器做封面时用），没有就返回 null。 */
-    fun peek(context: Context, key: String): Bitmap? {
-        memory.get(key)?.let { return it }
-        val disk = SmbSourceCache.get(context, key) ?: return null
-        val frame = decode(disk.absolutePath) ?: return null
-        memory.put(key, frame)
-        return frame
     }
 
     fun clear() {

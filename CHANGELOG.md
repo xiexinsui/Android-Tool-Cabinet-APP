@@ -2,6 +2,152 @@
 
 每次推送在顶部追加一条，分类用「新增 / 修改 / 修复 / 移除」。提交信息主题与本文件对应条目保持一致。
 
+## v2.0.90 — 2026-12-31
+
+这一版不改功能代码，是把 v2.0.89 那轮修复**发出去**：文档按用途拆开，并第一次把签名好的 release 包挂到 GitHub 与 Gitee 的 Releases 上。
+
+### 修改
+
+- **README 拆成「简短主页 + docs/ 详细文档」**——原来一个 714 行的 README 同时当主页、功能手册、构建指南和提交规范用，想看怎么装包的人得先划过四十条共享文件夹的实现细节。现在 `README.md` 只留功能一览表、下载地址、依赖与开源致谢、注意事项（94 行），细节按用途落到三处：`docs/功能详解.md`（每个功能的完整说明、实测数据、排障记录、依赖表、目录结构、原生层构建工具清单）、`docs/构建与安装.md`（环境要求、构建、签名、安装、无线调试常见问题）、`docs/开发约定.md`（入库范围、隐私占位约定、换行符、提交信息格式、已知问题）。**内容是搬走而不是删掉**，原有段落逐条保留，只调整归属
+- **开源致谢在主页就能看到**——原来那张按用途分组的致谢表埋在 README 第 297 行。现在主页有一张「项目 / 许可 / 用在哪」的表，把 FreeRDP、aFreeRDP、OpenSSL、IronRDP、jcifs-ng、SMBJ、Bouncy Castle、usb-serial-for-android、AndroidX/Compose、Coil、Media3、desugar_jdk_libs，以及 STM32 AN3155、Microsoft 开放规范、mstsc / Windows App 的交互参考、KDE Connect / LocalSend / Syncthing 的灵感来源都列出来；构建期工具（NDK、CMake、GNU make、perl、Gradle、Kotlin、Node.js）不进 APK，单独指向 `docs/功能详解.md` 与 `third_party/README.md`
+- **「已知问题」不再在 README 里复述一遍**——v2.0.89 的逐条修复过程本来就在 CHANGELOG 里，README 又抄了一份，两边容易走岔。现在 `docs/开发约定.md` 只留「仍然遗留」的 4 条与验证状态，过程指向 CHANGELOG
+
+### 发布
+
+- 产物 `工具箱-2.0.90.apk`（`versionCode=133`），release 签名、v2 签名方案，`apksigner verify --print-certs` 通过，证书 DN `CN=ToolKit Release`、SHA-256 指纹 `d978761677a1b9c28ee02463ded88d3d17c02fe64e0a9ed2314ed68c4c7f605f`（与 README 记的那把一致）
+- APK 的 SHA-256：`4080fd730fbc4e4caa6691771d31b4b8c9d71b24613777dc7e6d4ca692b288cf`
+- **版本号是被构建自增上去的**：`version.properties` 进来时是 `2.0.89 / 132`，`assembleRelease` 在配置阶段把它 +1 成 `2.0.90 / 133`。所以本条目记的是「v2.0.89 那轮代码的发布构建」，代码内容与上一条相同，差的只是文档拆分与签名打包
+- **从 debug 包升级要先卸载**：release 与 debug 签名不同，直接覆盖安装报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+
+### 验证
+
+- `./gradlew assembleRelease` 通过（1m 51s），`:freerdpcore` 的 `externalNativeBuild` 用上本机 `third_party/prebuilt/{arm64-v8a,armeabi-v7a}` 的静态库编出 `libfreerdp-android.so`
+- 签名：`apksigner verify --print-certs` → `Verifies`、V2 Signer 证书 DN 与指纹都对得上
+- 隐私复查（推送前跑在**新文档**上，不只工作树）：MAC 形态 `([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}` → 除占位值 `AA:BB:CC:DD:EE:FF` / `C8:BF:4C:XX:XX:XX` 外 0 命中；内网地址 → 只有约定占位段 `192.168.1.0/1/5/10/100`；DDNS → 只出现「dynv6 这类动态域名」这种泛指，没有自己的域名字面量
+- **没有上机**：这一版没动功能代码，APK 是 v2.0.89 那份代码的重新打包，所以 v2.0.89 条目里「只过了编译与 lint」的验证状态原样继承下来——取消整队、断点续传中途杀进程、VLC 连播两个文件、8 MB 固件加载这几条仍然要上机才算数
+
+## v2.0.89 — 2026-12-28
+
+上一版在 README 末尾挂了一份 14 条的「已知问题」清单，标注为「只记录、未修改」。这一版把它**逐条对着代码修完**：12 条改掉、2 条发现结论本身就不对（更正）、4 项仍然遗留（都在 README 里写清了为什么）。另有九处是这轮审查时新发现的，README 原来没记。
+
+改动集中在**传输队列、串流服务与共享页的线程边界**上。这几处的共性不是谁写错了，而是**状态在两个线程之间传、而传的方式没写清楚**：取消标志只在状态跃迁那一刻被读一次、连接引用在 acquire 失败后照样记账、续传起点落后于磁盘、`link` 在闭包里被延后解引用。所以这一版没有加新功能，全是把「谁在什么时候读这个值」写死。
+
+主体修完之后又把 **freerdpcore 模块**（内置远程桌面的 FreeRDP 封装，此前从没逐行查过）过了一遍，修掉三处会在低版本系统上直接崩的问题，见修复 / 移除里标注「freerdpcore」的条目。
+
+### 修复
+
+- **取消掉的排队任务照样会跑完**（`TransferHub.kt`）——`job.cancel` 原来只挡在 `QUEUED→RUNNING` 那个**标签跃迁**上，任务体无条件执行。删除 / 改名 / 新建文件夹这类动作**从不读 `Progress`**，所以「停止全部」一次能取消 10 条排队的删除，而它们照样在共享上真删。现在 `start()` 先等这条任务的连接钉住，紧接着查一次 `cancel`，取消就直接进终态、一个字节都不碰。**连带修掉一个更隐蔽的**：`finish()` 原来不管什么终态都把 `doneBytes` 顶到 `total`，而那个值同时是续传起点——取消或失败的任务重试时会从文件末尾开始读，瞬间「完成」而文件其实只有一半（真机上就是这么丢掉 700 MB 的）。现在只有 DONE 才顶满
+- **`pin()` 登录失败也给连接引用计数 +1**（`TransferHub.kt`）——原来 `runCatching { SmbHub.acquire(...) }` 把异常咽掉、照样 `hostPins[host] = refs + 1`，任务终态的 `unpin()` 于是去 `release` 一次从没拿到过的引用，**把浏览页自己那份扣穿、连带关掉正在用的连接**；而 `pin` 是在主线程调的，`SmbHub` 的注释明写 acquire 必须在工作线程（新建连接要走名称解析与登录）。现在 `pin()` 只记账并返回一条 `Future`，真正的 acquire 在专用的 `linker` 单线程上跑；另立一个 `hostHeld` 只统计**真正拿到过**的引用，还连接时只还这个数；acquire 失败会让任务带着真实原因判 FAILED，而不是静默
+- **断点续传在私有目录那条路上会写坏文件**（`DownloadStore.kt`）——`PrivateSink.openAt` 原来用 `FileOutputStream(file, offset > 0)` 追加模式，而续传起点 `doneBytes` 是 1.5 s 节流落盘的、**落后于磁盘**。进程在「已写入」与「已存档」之间被杀，续传就会写到 EOF 之后，`file.length() > expected`，提交前的完整性核对永久失败——这条任务再也传不完。改成 `RandomAccessFile` + `setLength(offset)` + seek 写，和公共目录那条路的语义对齐
+- **Android 9 及以下「复制路径」是错的、「删除」必失败**（`SmbDownloadsActivity.kt`）——两个分支都按公共 `下载/工具箱` 拼 `File`，可 pre-Q 的下载实际落在 `getExternalFilesDir`，于是列表明明列得出来、路径却是假的、删除必然失败。新增 `fileOf(entry)` 按真实落点解析，两处共用
+- **外部播放器播的是上一个文件**（`SmbStreamService.kt`）——原来只要代理还活着就直接回 `running.url`，**完全没比对本次 intent 的 host/path**；空闲窗是 5 分钟，所以「VLC 播 a.mkv → 退回来点 b.mkv」拿到的是 a 的地址。现在服务留住当前目标的 `主机|路径`，不同就先 `dropStream()` 再重建
+- **`SmbStreamService` 双启动会漏一条连接**——第一条 start 的代理还没就绪时，第二条也看到 `running == null`，各起一个线程，先建好的那对 `proxy`/`link` 被后来者直接覆盖，既没 `stop()` 也没 `release()`。现在用 `starting` 把建流串行化，配 `generation` 丢弃过期结果；连续点两个文件时只有最后一次生效，被顶掉的当场报错，不悬着等一个永远不会来的回调
+- **`link!!` 在写任务里 NPE / 打错主机**（`SmbBrowseActivity.kt`）——新建文件夹、重命名、删除三处的闭包延后在 TransferHub 的线程池里跑，期间用户换主机会 NPE；**更糟的是路径来自旧主机而 `link` 已指向新主机时，操作会打到对面那台机器上**。现在入队时就把 client 捕获进闭包（同文件里 `startBackup` 与 `deleteSelected` 本来就是这么写的）
+- **一次点几十张照片时主线程跑 ContentProvider 事务**（`SmbBrowseActivity.kt` / `SmbPreviewActivity.kt`）——`DownloadSink.create()` 里是 query + insert + query 三次事务，批量下载是循环调用，30 张照片约 90 次主线程事务。两处都改成在工作线程建好落点、再回主线程入队；完成文案里那次问大小也一并挪走
+- **`IspActivity` 在主线程读写整片固件**——最大 8 MB 的固件读进内存、HEX 摊成等长字符串再逐行解析、导出时整片 Flash 走 `toIntelHex()`（体积膨胀约 4 倍）写出去，全在主线程。现在都挪到这个类本来就有的 `executor` 上，界面动作回主线程做；顺带把「先改名字再解析」改成名字与镜像一起落地，失败时不再留下「名字是新的、镜像是旧的」
+- **`LanHttp` 对所有主机接受任意证书**——两个 `check*Trusted` 都是空实现，也不做主机名校验。给自签名的路由器/摄像头门户是刻意的，但它对扫描到的**任意**地址都这样。现在只对**解析到私网 / 链路本地 / 回环**的目标这么干，其余一律走系统默认校验链
+- **JPEG 解码跑在组合线程上**（`SmbVideoThumbs.kt`）——`request()` 命中磁盘缓存时同步 `BitmapFactory.decodeFile`，而调用方是 Compose 的组合线程，一屏十几个视频就是连着解十几张。现在整段（含磁盘命中）都丢进现成的 `workers`，缓存文件坏了就顺势往下抽一帧
+- **`silentInFlight` 不是原子量**（`SmbBrowseActivity.kt`）——置位在主线程、复位在元数据工作线程，普通 `var` 既保证不了可见性（主线程可能一直读到一个过期的 `true`，静默刷新就再也不跑了），也不是「检查 + 置位」一步完成。改成 `AtomicBoolean` + `compareAndSet`
+- **声音回路延时的两个时基常量值写反了**（`LatencyEngine.java`）——注释写着「两个常量都是 `@hide`，只能写字面量」，于是按记忆填了 `BOOTTIME = 0`、`MONOTONIC = 1`，而 SDK 里恰好相反（`TIMEBASE_MONOTONIC = 0`、`TIMEBASE_BOOTTIME = 1`，对着 `android-stubs-src.jar` 核过）。于是「首选 MONOTONIC」那条路实际请求的是 BOOTTIME，接着又对一个本来就在 MONOTONIC 域的时间戳减掉 `bootToMonoOffsetNs`，**每次测量都被开机以来的时长污染**；BOOTTIME 兜底那条同样反着。这两个常量自 API 23 起就是公开的（本工程 minSdk 24），现在直接引 `AudioTimestamp.TIMEBASE_*`，字面量不必再写。它同时是全仓唯一一条 lint **Error**，`lintVitalRelease` 会直接卡住 release
+- **试听按钮其实不出声**（`LatencyEngine.preview`）——`WRITE_BLOCKING` 只保证样本进了轨道缓冲，`finally` 里的 `stop()` 随即把还没播的丢掉。试听串带 300 ms 前导，通常比 `getMinBufferSize` 长得多，所以这个按钮可能整个是静音的——而它的用处恰恰是分清「机器根本没出声」和「出了声但没检测到」，等于白按。现在等播放头走过末尾再停
+- **正在用的 SMB 连接被提前关掉**（`TransferHub.kt`）——`hostHeld` 按**任务数**加一，但 `pin()` 每台机器最多只 `acquire` 一次（同机器的任务共用一条 future）。同一台机器上两个任务就会对一次 acquire 发出两次 `release`，把浏览页自己那份扣到零、连接在用的时候被关掉，而且是静默的（`release()` 打在已移除的条目上不吭声）。现在按**实际派出的 acquire 次数**记
+- **`dropPin` 按主机名整条抹掉，会清掉别的任务的账**（`TransferHub.kt`）——A 任务 acquire 失败时把 B 任务（同一台机器）的 `hostPins`/`hostHeld` 一起删了，B 终态时于是漏还一次引用；`pin()` 还可能把一条**已失败**的 future 交出去，下一条任务直接带着上次的错误收场，而它本该自己重新登录一次。现在 `dropPin` 只做减法、且只在 `hostLink` 仍是那条失败 future 时才清；`pin()` 不再复用已失败的 future。**超时路径也一并改了**：`TimeoutException` 意味着 future 还在 `linker` 上跑、连接可能稍后才建起来，所以它不再触发 `dropPin`，只有真正的 acquire 失败才算
+- **被顶掉的那次串流请求，调用方永远等不到结果**（`SmbStreamService.kt`）——`deliver()` 在「这条建好了但用户中途要的是另一个文件」那个分支里，把 `pendingReceivers` 挪进 `waiting`、起了新流就 `return`，而 `receivers`（等的是上一个文件）一个结果都没收到：「正在准备串流…」一直挂着，既不出选择器也不报错，`ResultReceiver` 泄到 `onDestroy`。现在先给它们发 `RESULT_ERROR(smb_stream_superseded)`，与 `onStartCommand` 里「不同文件就当场报错」的既有做法一致
+- **下载完成回调可能在页面销毁之后才跑**（`SmbBrowseActivity.kt`）——`done` 由 `TransferHub.finish` 在主线程驱动，而任务是进程级的：用户下载中途退出页面，这个闭包会在 `onDestroy` 之后才执行。那时 `metadata` 已经 shutdown，再 `execute` 就是 `RejectedExecutionException`；`offerOpen` 那条更直接，在已销毁的 Activity 上弹框是 `BadTokenException`。现在 `done` 开头先判 `isFinishing || isDestroyed` 直接收手——半截文件本来就要留着给「重试」续传
+- **「是否内网」的判定与连接各解析一次 DNS**（`LanHttp.java`）——上一条把信任任意证书收窄到内网目标，但判定是在 `tlsSocket` 里 `getAllByName` 做一次、`connect` 再按主机名解析一次，两次结果可以不一样：DNS 重绑定就能让「判定为内网、于是信任任意证书」落到一个外网地址上。现在名字只解析一次，判定与连接共用同一个 `InetAddress`，顺带省掉每次探测的一趟解析
+- **`isSiteLocalAddress()` 认不全现在真在用的内网段**（`LanHttp.java`）——它只覆盖 IPv4 的 10/8、172.16/12、192.168/16 与已废弃的 `fec0::/10`，漏掉了 IPv6 ULA（`fc00::/7`）和运营商级 NAT 的 `100.64/10`；只靠这两个地址的设备会被误判成外网，于是自签证书读不了
+- **间隔与单滴没做范围检查**（`LatencyActivity.java` / `BeepSequence.java`）——频率有 `MIN_FREQ`/`MAX_FREQ`，这两个没有，直接进 `BeepSequence`。`msToFrames` 要把毫秒换算成帧数，填得离谱时那个 `long`→`int` 会绕掉，紧接着的 `new short[...]` 就是 UI 线程上一个没接住的 `OutOfMemoryError`。现在加了 `MAX_INTERVAL_MS`/`MAX_BURST_MS`，两处 `msToFrames`（`BeepSequence` 与 `LatencyEngine` 各一份）都先夹到 `long` 再取整；`preview()` 的 burst 来自同一个输入框，也一并夹住
+- **滴数会被静默减半**（`LatencyActivity.java` / `BeepSequence.java`）——整条流受 `MAX_STREAM_BYTES`（8 MB）约束，构造器放不下时把滴数一路减半：用户要 20 滴却只拿到 1 滴，且毫无提示。现在用新的 `BeepSequence.maxFeasibleBeeps()` 先夹到可行范围，并提示实际会跑多少滴
+- **测量全程没申请音频焦点**（`LatencyEngine.java`）——别的 App 正在放的东西会混进录音，相关峰就不再是这一滴的，**数字是错的而且看不出来**。现在 `start()` 申请 `AUDIOFOCUS_GAIN_TRANSIENT`（不用 `_MAY_DUCK`：压低不是静音，残留仍会进相关窗）、`stop()` 归还；拿不到焦点不拦着这一轮，但在日志里写明白这一轮可能不可信
+- **打印监听在 API 24–28 上让 App 一启动就崩**（freerdpcore，`GlobalApp.java` / `PrintJobMonitor.java` / `PrintNotificationHelper.java`）——`PrintJobMonitor` 继承 `FileObserver`（API 29+），`GlobalApp.onCreate` 里不加判断直接 `new` + `startWatching()`；`PrintNotificationHelper.ensureChannel` 用的 `NotificationChannel` 也是 API 26+。本工程 minSdk 24，这几行在旧系统上是 `NoSuchMethodError`，而且崩在 Application 启动路径上、整个 App 起不来。现在 `GlobalApp` 按 `SDK_INT >= Q` 守卫实例化，`PrintJobMonitor` 类上加 `@RequiresApi(Q)` 让 lint 顺着守卫确认安全、也挡住未来别处裸用；`ensureChannel` 在 API < 26 直接跳过建频道（那两个版本的通知本来就不需要频道）。打印重定向这条链在 app 模块本来就是关的（`RdpSessionActivity` 里 `setRedirectPrinter(false)`），但 freerdpcore 是独立模块、不能假设调用方都关了，所以按「保住功能 + 版本判断」修而不是删
+- **书签 Parcelable 用了 API 29 才有的 `Parcel.writeBoolean/readBoolean`**（freerdpcore，`BookmarkBase.java`）——文件里四个 Parcelable 共 38 处布尔读写，`writeBoolean`/`readBoolean` 是 API 29 加的，minSdk 24 的机器上只要跨进程传一次书签（`Intent` 带 extras、`PendingIntent` 等任何走 Parcel 的路径）就 `NoSuchMethodError`。全部换成 `writeInt(x ? 1 : 0)` / `readInt() != 0`：写进去的都是 4 字节 int，**Parcel 格式与原来逐字节相同**，新旧版本之间传书签不会坏
+
+### 修改
+
+- **两处结论更正**：① 上传的 17.4 MB/s **不是**「写侧没抬缓冲」——`SmbClient.BUFFER_SIZE = 1 MB` 是读写两个方向共用的，`SmbSettings` 也同时抬了 `rcv_buf_size` 与 `snd_buf_size`，真正卡住的是**服务端单次 WRITE 上限 64 KB**（给更大直接回 `STATUS_INVALID_PARAMETER`）；② 凭据**不是**「每次都过一次 Keystore」——`SESSION` 是 `ConcurrentHashMap`，`store()` 就填了、`get()` 先查它、命中就不碰 Keystore，剩下的只有冷启动首条凭据的一次性成本。两条都在 README 里改了说法
+- **「清空缓存」现在也清 PDF 缩略图的内存位**——原来只清了视频那份，`SmbPdfThumbs.clear()` 一直没有任何调用点，这次是接线而不是删除
+- **「识别设备」结果里的证书那行明写「未验证」**（`lan_fp_certificate`，中英各一份）——TLS 校验被有意跳过这件事，不该只写在代码注释里
+- **`IspActivity` 那句「本工程刻意不引入 AndroidX」改成「这一页刻意不引入」**——对本页成立，对全工程早就不成立了
+
+### 移除
+
+- **app 模块 44 条 1.x 自绘会话页遗留字符串**（`rdp_quality_*` / `rdp_detail_*` / `rdp_details_*` / `rdp_mode_*` / `rdp_scale_*` / `rdp_keys_cad`，中英各一份）——删之前逐条 grep 过 `app/src` 与 `freerdpcore/src` 的源码与 XML，并确认全仓没有 `getIdentifier` 这类动态取法。**freerdpcore 自己那份 `strings.xml` 里的 27 条没动**，那是另一个模块的清理，不混在这一轮里
+- **`SmbVideoThumbs.has()` 与 `peek()`**——注释说分别是给预览页判断重复起流、给播放器做封面用的，实际两处都没调用
+- **freerdpcore 的 `ExternalDisplayManager.java`**——全仓（源码、XML、Gradle）grep 过零引用，是个从没接线的死类；`third_party/` 下那份 FreeRDP 官方副本里的同名引用不参与构建（`settings.gradle` 只 include `:app` 与 `:freerdpcore`），不受影响
+
+### 验证
+
+- 编译：`:app:compileDebugKotlin` + `:app:compileDebugJavaWithJavac` 通过
+- lint：`:app:lintDebug` **0 errors**（修之前有 1 条 `WrongConstant`，就是时基那条，`lintVitalRelease` 会卡住 release）。告警数从 135 涨到 137，多出来的两条是 `LanHttp` 原有的 `TrustAllX509TrustManager`——那个 trust-all 实现一直在，只是改完 `openSocket` 之后它变成了可达代码，lint 才开始逐条报。**本轮没有引入新的告警种类**，改过的六个文件里一条告警都没有
+- 中英字符串：新增的 `lat_ms_out_of_range` 与 `lat_beeps_reduced` 两份都补齐，`values` 与 `values-en` 的键集对齐（唯一差集是 `stat_placeholder`，它标了 `translatable="false"`）
+- freerdpcore：`:freerdpcore:compileDebugJavaWithJavac` 与 `:app:assembleDebug` 通过。`lintDebug` 的 error 从 135 条降到 92 条——消掉的正是这轮修的（BookmarkBase 36 处布尔、`FileObserver`、`NotificationChannel` 各 1 处）。**剩下的 92 条都是上一轮就报过、这轮没动的**：`SessionActivity` 2 条 NewApi（`setNavigationBarContrastEnforced` / `layoutInDisplayCutoutMode`）、`touch_pointer.xml` 4 条 UseAppTint、86 条 MissingTranslation（freerdpcore 自己那份 strings 的翻译缺口，属于另一个模块的清理，不混在这一轮里）。`lintVitalRelease` 不受影响（NewApi / MissingTranslation 都不在 vital 集合里），release 不被卡
+- freerdpcore 的修改同样**没有上机**：打印监听那条链在 app 模块是关着的，真机上能验的只有「API 24–28 的机器不再启动崩」与「书签跨进程传递正常」，前者需要一台旧系统或低版本模拟器
+- **延时工具与书签 Parcel 上了真机**（Mi 6，刷 Android 16 / API 36）：安装、启动、工具箱各页无崩溃；间隔填 10 点开始弹「间隔要在 60 – 1000 ms、单滴要在 4 – 200 ms 之间」且不启动；滴数填 99999 弹「最多放得下 175 滴，已按 175 滴开始」并回填 175；随后完整跑完 175 滴：逐滴 41.5–43.2 ms、nccf 全 1.00、统计抖动 ±0.2、反推输出时钟 48000 Hz、漂移 +3.4 µs/s，logcat 里 `requestAudioFocus() req=2` 与结束时的 `abandonAudioFocus()` 都带着 `callingPack=com.decibelmeter.app`。**注意这台是 API 36**，上面说的 API 24–28 守卫路径依旧没验到。书签那条：新建一条假地址（192.168.5.99）的书签再点连接，`RdpSessionActivity (has extras)` 正常起来、弹出 NLA 账号框、无崩溃——BookmarkBase 改过的 `writeInt/readInt` 读写两端在真机走通；验完已把假书签删掉
+- **没有上机**：取消整队、断点续传中途杀进程、VLC 连播两个文件、8 MB 固件加载这几条都要真机才算数。别把「编译过了」当成「修好了」
+- 这一轮新增的几条尤其**只过了编译与静态检查**，上机前别当结论用：时基常量改对之后**读数会变**（原来那个数被开机时长污染，改动前后的数字不可比，之前记下的测量值要重新测）；试听是不是真的出声、焦点抢过来之后别的 App 是不是真的停了、`maxFeasibleBeeps` 夹出来的滴数对不对，都得拿真机听一遍、看一遍
+
+## v2.0.88 — 2026-12-03
+
+加一个测声音输出与输入延时的工具：播「滴滴滴」并录回来，报出滴声离开输出设备到被输入设备采到的总耗时，输出与输入设备各自可选、间隔可调，并给输入输出各加一路实时波形与频率/音量读数。真正难的不是界面而是**发射时刻从哪来**——`AudioTrack.write()` 返回只证明数据排进了缓冲，不证明声音已经离开喇叭，拿调用时刻当发射时刻会稳定低估几十到几百毫秒。全项目此前没有任何播放代码（`grep` 过 `AudioTrack` / `SoundPool` / `ToneGenerator` / `GET_DEVICES_OUTPUTS` 在 `app/src/main` 全空，也没有 `res/raw`），所以播放链路、输出设备枚举、测试音生成、时刻对齐全是新写的。
+
+条目号是 2.0.88 而不是挨着 2.0.74 的号：`version.properties` 在任何 assemble 时自增，而这一版从 2.0.75 起在真机上连打 14 个包——前 9 个是把只有上机才暴露的三个时钟问题修干净（见「修复」），后 5 个是补音量绑定系统、页面与日志可滚动这两项。中间那些号只是测试产物，没有单独内容。
+
+### 新增
+
+- **`LatencyEngine.java`**：同时握 `AudioTrack` 与 `AudioRecord` 的测量引擎。发射时刻由分块写（每块 `minOut/4`，一次性写完会把线程挂在 `write` 里直到放完、一个观测对都拿不到）+ 每块轮询 `getTimestamp` 得到，采集侧对称。全程不调 `setMode`：要拿蓝牙麦克风就得进通话模式，而通话模式的回声消除正好减掉我们刚播的测试音，代价是蓝牙回路不支持，界面上写明
+- **`BeepSequence.java`** / **`ClockMap.java`**：纯计算、零 Android 依赖，因此能在桌面 JVM 上直接跑。滴声整窗加 Hann 不只是为了不出咔哒声——矩形窗音调突发的自相关顶点是折角，抛物线插值在折角处可证明有偏（`δ_est = p/(2−2p)`，p→1 发散），Hann 窗的峰才是二次的。`ClockMap` 只回插不外推（取满足 `P ≥ F` 的最小 `P`），并能识别「轮询了很多次但帧位置从不推进」的坏 HAL 时间戳
+- **互相关检测**：拿实际播出的那段样本（含窗）在录音里搜起始帧，两端同锚点所以起振斜坡与突发长度自动抵消；取同相/正交两路的模长而非带符号相关值（后者在音调频率上振荡、真峰处甚至过零），模长还顺带吃掉喇叭或麦克风反相。归一化之后音量、距离、增益全部抵消——所以**音量只影响检出率，不影响测出的数**。真机印证：同一台机器音量 70% 测得 42.8 ms、音量 100% 测得 42.1 ms
+- **`ScopeView.java`**：输出 / 输入双泳道实时波形。**两条道共用一条时间轴与一个纵轴量程**——于是滴声在上道与下道之间的水平距离就是本页在测的延时，高度差就是这条回路衰减了多少；各画各的缓冲或各自自动量程都会把这两件事抹平。间隔远大于窗口时必须做触发，否则八成时间的画面是两条死线（实测 500 ms 间隔配 128 ms 窗口就是这样），触发把最近一次发射钉在画面 1/4 处，回声与标注括号随之入画
+- **实时频率与音量读数**：每读块在相关线程算一次两侧 RMS 电平（dBFS）与主音频率。频率用 `SpectrumAnalyzer` 已有的 radix-2 FFT 取幅谱峰 + 抛物线亚频点修正，并要求峰高出均值 4 倍——否则静音或白噪声会报出一个凭空的「1023 Hz」。分析窗 2048 点（约 43 ms，分辨率 23.4 Hz）。两侧各一个分析器实例，因为那个类的暂存数组不是线程安全的
+- **`DeviceLabels.java`**：从 `MainActivity.deviceLabel` 抽出并补上输出侧类型（内置扬声器、听筒、A2DP、底座、BLE 广播、助听器）。回路延时还要显示输出设备，原来只有输入那半张表；补六个 `type_*` 中英各一份
+- **主页第六个入口 + `activity_latency.xml`**：两个设备下拉各带刷新、四个数字参数、系统音量滑杆、大数字与档位标识、四列统计、逐滴日志控制台（沿用固件下载页的 `bg_isp_box` 固定高度写法）。选择按「类型 + 产品名」持久化而非 Spinner 下标——`getDevices()` 只按类型排序，插拔一台之后同一个下标很可能已经是另一台机器。参数只在一轮开始时读（发射帧号 `F_k = 前导 + k×间隔` 已算死在序列里），运行中把输入控件整体禁掉
+- **音量滑杆直接绑系统媒体音量**：`getStreamVolume` / `setStreamVolume` 读写 `STREAM_MUSIC`，并注册 `ContentObserver` 盯 `Settings.System.CONTENT_URI`，实体音量键与别的应用改动都会回写到滑杆。引擎侧删掉 `volumePercent` 参数与 `AudioTrack.setVolume` 倍率——两层音量叠在一起时，滑杆显示的值和真实播出的值不是一回事。用 `STREAM_MUSIC` 而不是 API 34 的 `VolumeManager`：minSdk 24 要一路管到旧设备，而这三个调用在新系统上照旧有效。滑杆**运行中保持可用**（其余参数会被禁），检不出时当场调大比停下来重跑有用
+- **日志按 250 ms 批量落地 + 贴底才跟随**：逐行 `setText` 会让整棵子树每行重布局一次，正在拖动页面或日志的手势会被打断；无条件 `scrollTo` 到底则会在下一个批次把用户刚翻上去的位置拽回来。现在只在本来就贴底时自动跟随，用户滑回底部即恢复跟随
+- **统计与有效性判定**：平均 / 最小 / 最大 / 抖动 / 计入与已判定数，日志另有**时钟漂移斜率**（µs/s）。任一侧拿不到会动的观测对就整轮标「估算档」并写出猜了多少毫秒——此时抖动仍可信（常量偏差做差时抵消），绝对值不可信。第 1 滴只用来定后续搜索窗、不计入统计。`getUnderrunCount()` 增加或 `getRoutedDevice()` 中途变化都会把本轮标为无效并写日志
+- **`LatencySelfTest.java` + 页菜单「自检」**：五项全在算假数据、不碰音频硬件。① 参考跟自己相关必须落在 `burstStart` 上（守两端同锚点这条规矩，谁以后只给一侧加淡入会立刻红）；② `ClockMap` 插值与反算，含「位置卡死必须报 `frozen()` 而不是给一个像样的数」、wall↔HAL 跨域桥互逆、以及排空尾部不许压低反推速率；③ 注入已知偏移的回声（−25 dBFS 衰减 + 白噪 + 反相）看能不能原样拿回，另加纯噪声必须检不出；④ 直达弱 + 反射强时必须锁到直达；⑤ 主音频率对已知正弦要还原到 ±12 Hz 内，且静音与白噪声必须返回 NaN 而不是凭空报一个频率。仓库没有测试源集（`app/src/` 下只有 `main`，无 `testImplementation`），为一个工具引 JUnit 不值，就把验证放进应用里
+
+### 修改
+
+- **`MainActivity.deviceLabel` 改为一行委托 `DeviceLabels.of`**：五个调用点与 `device_pos` 持久化行为不变，顺手删掉因此不再需要的 `TextUtils` import
+- **`NoiseMeter` 只被引用不被修改**：新引擎是它的**兄弟类**而非复用。`NoiseMeter.Listener` 只递 dBFS 与频段，没有地方放帧号和时间戳，而且构造时就 new 了 `SpectrumAnalyzer`；为省 20 行 `AudioRecord` 样板去改在跑的分级引擎不值。真正免费复用的是静态件 `listInputDevices`、`sourceName`，以及那套形状（具名裸线程 + `volatile running` + `join(500)` + 主线程回调）
+
+### 修复
+
+- **播放侧与采集侧的 HAL 时间戳不在同一个时钟域，必须各自桥接**：这是上机才发现的头号问题。原本以为 `AudioRecord.getTimestamp(ts, MONOTONIC)` 与 `AudioTrack.getTimestamp()` 同为 `CLOCK_MONOTONIC`、可以直接相减；小米 6（Android 16）实测**两侧 `nanoTime` 互差 19490620 ms（约 5.4 小时，正是累计休眠时间）**——`AudioRecord` 根本不理会的 MONOTONIC 请求。相减得到的「延时」就是那个小时数，日志里一度打出 `19489664.4 ms`。改成：每次收到观测对时顺手记 `wallOffset = System.nanoTime() − nanoTime`，两侧各自换算到 wall 域再相减，谁用什么纪元都不重要。**`wallOffset` 取历次最小值而非最新值**：HAL 报的是过去某刻呈现了第 P 帧、我们只能在之后轮询到，所以混进去的轮询延迟单侧为正，最小值才是好估计；取最新值会把读块调度抖动原样灌进桥里，足以让预测帧在 ±16 ms 跟踪窗里进进出出——真机上表现为 nccf 明明 1.00 却整轮判漏检
+- **「预测帧还没录到」不能判成漏检，要等**：第一版把「预测落在已录范围之外」和「确实没听到」混为一谈，起播 0.17 秒内就把 20 滴全部判成漏检，而且**一行解释都不写**，界面上是「已判定 20、统计 0」这种看着像程序坏了的样子。现在分成三种情况：还没录到就等下一块；已经滑出环形缓冲才退化到整段搜并留一行归因日志；相关算不出峰（窗口全零，静音对照正是如此）也照样报漏检。静音对照这才算真通过
+- **`impliedRate()` 被排空尾部压低一成**：序列放完之后还在轮询时间戳，那几对位置不再前进而 `nanoTime` 照走，留在跨度里把反推速率报成 43506 Hz（应为 48000）。这一行是 README 让用户判断时间戳链路健康度的，不能自己先失真。改为先剥掉尾部那段位置相同的平台再取跨度
+- **「取 80% 以内最早峰」必须是取最早的局部极大值**：第一版沿幅值往回走，会顺着单峰自己的缓坡滑到窗口起点，把延时系统性低估——注入回声那条当场报「还原成 0.000 ms」才暴露。直达与反射之间必有凹陷，单峰左肩则是单调上升的，只有「局部极大值」这个条件能区分两者
+- **输出电平窗口有越界隐患**：`head` 超过序列长度时只夹长度不夹起点，读下标仍会越界；改为先夹 `head`
+- **测试时页面与日志都滑不动**：日志区嵌在页面 `NestedScrollView` 里，内层原来是普通 `ScrollView`——它不实现 `NestedScrollingChild`，外层收不到嵌套滚动，于是手指落在日志区就哪边都滚不动。改成内层也用 `NestedScrollView`。但**光换容器还不够**：日志 `TextView` 上的 `textIsSelectable="true"` 会把触摸手势吃去做文字选择，嵌套滚动照样收不到拖动，必须去掉（复制走「复制日志」按钮，功能重复且更明确）。第三条是逐行 `setText` 触发的整树重布局会打断进行中的拖拽，靠批量落地解决
+- **`NestedScrollView` 强转 `ScrollView` 直接崩**：换完内层容器后 `findViewById(R.id.sv_log)` 赋给 `ScrollView` 字段，编译通过、一进页面就 `ClassCastException`——`NestedScrollView` 继承的是 `FrameLayout`，**不是** `ScrollView` 的子类。字段类型必须一起改
+- **波形不刷新、延时标注方向反了**：`ScopeView` 的 ticker 只 invalidate 一次不会自续，画面看着是静止的；标注括号在未触发态是「右边缘=到达、往左量」，触发态锚点变成了发射时刻，括号应当往右画，照旧写法会算出 `x0 < labelW` 而被整个跳过
+
+自检是在桌面 JVM 上用 `javac -cp android.jar;R.jar` 直接编译这五个纯计算类跑出来的，五项全过：参考自相关最大亚样本偏差 0.0000 帧，注入回声最差还原误差 **0.189 ms**（这就是本工具的分辨率下限——25 ms 窄带突发用相位无关的模长检测时，相关峰在几十帧内几乎是平的，亚毫秒偏移本来就分不出来）。
+
+真机是小米 6（sagit，Android 16 / API 36），内置扬声器对自家麦克风的声学回路，间隔 500 ms、单滴 20 ms、1 kHz、20 滴：**20/20 全检出，43.7–43.9 ms，nccf 全程 1.00，抖动 ±0.1 ms，时钟漂移 −16.6 µs/s，反推速率 48001 Hz，两侧都拿到真时间戳（不是估算档）**。`UNPROCESSED` 音源在这台机器上直接可用；输出缓冲 3844 帧（80 ms）也没影响绝对值——时刻是由时间戳对反推的，不是由缓冲深度猜的。静音对照（系统媒体音量归零）：18 滴全部未检出，nccf 只有 0.01–0.06，离 0.20 的门限差着十几倍，没有幻觉出任何延时。音量 70% 与 100% 分别测得 42.8 ms 与 42.1 ms，印证「音量只影响检出率、不影响数值」。
+
+**仍然没测过的**：有线耳机自回环、3.5 mm 线回环、USB DAC→USB 麦（这台机器没有 3.5 mm 口，也没有可用的 USB 音频接口），以及蓝牙——按设计不支持。USB 同 codec 回环才是本该最干净的基准（抖动 < 0.5 ms、漂移近零），如果它比内置喇叭还差就是代码错了，这条留给下次有设备时验。README「测量精度说明」新增的小节写了各项误差与合理范围。
+
+音量绑定与滚动这两项也在同一台机器上验过：滑杆显示 4% 对应系统音量 1/25（读的方向对）；把滑杆拖到中段，系统音量 1→18、滑杆显示 72%（写的方向对）；按实体音量+ 键，系统 18→19、滑杆 72%→76%（`ContentObserver` 跟随对）。滚动用 `input swipe` 前后对比：运行中页面 `sb_volume` 从 y=1766 移到 688，日志区滑动后截图里露出了平时被顶掉的 #2–#7 与缓冲/混音器行。**注意 `uiautomator dump` 报的是节点裁剪后的可见 bounds，不反映 `ScrollView` 的真实滚动偏移**——日志那一项一开始用「`tv_log` 的 y 有没有变」判定，得到的是「没动」的假阴性，改看截图才确认修好了。
+
+## v2.0.74 — 2026-12-02
+
+局域网页的设备行一直固定显示 `MAC ...`，问题是**取不到**：README 里上一轮真机结果写着路由器、NAS 与两台 Windows 全是「MAC 未获取」，只有一台 AirPlay 音箱从 mDNS 拿到。`/proc/net/arp` 自 Android 10 起被 SELinux 拦住，剩下三条通道都要设备自己配合。这一版加第五条通道：问网关要 ARP 表——设备可以关 NetBIOS、可以不回 mDNS/SSDP，但只要它要上网就必须在路由器里留一条 ARP。
+
+### 新增
+
+- **`SnmpMac.java`**：手写的 SNMP v1 GETNEXT walk，读 IP-MIB 的 `ipNetToMediaPhysAddress`（`1.3.6.1.2.1.4.22.1.3`），一次 UDP 会话拿到全段 IP→MAC。实例尾缀 `<ifIndex>.<a>.<b>.<c>.<d>` 里就带着 IPv4，所以不必再 walk `4.22.1.2`。BER 只实现用到的最小子集，编解码两侧都支持长格式长度（路由器整表应答时 varbind 列表轻松过 127 字节，只认短格式会直接解析失败），子 ID 走 base-128。不依赖任何 SNMP 库，不需要新权限，与 `NetBios` 一样是纯 `java.net` 类
+- **页菜单「从路由器获取 MAC」**：只在用户点时发包，不参与每轮扫描。默认先试 community `public`，问不到才弹一次输入框，不反复追问
+- **`LanDevices.putMacs()`**：按 IP 批量补已存记录的网卡地址，只改 mac 字段。不能走 `save()`——它对「既不收藏也不手动」的条目是删除语义
+
+### 修改
+
+- **MAC 回填只补空缺、不覆盖**：手动填的与本轮 NBSTAT/mDNS/SSDP 实测到的一律保留。ARP 表项在设备休眠后仍会以 stale 滞留，路由器答的可能是更旧的那个，覆盖掉会连带打断 WoL 与「按 MAC 认设备」
+- **抽出 `recheckIdentity()`**：原来「同一 IP 换了 MAC 就要确认旧凭据」的判断只在 `merge()` 里做一次，补完 MAC 不再走那条路就会静默失效。现在合并与回填两条路都调它
+- **`LanHost` 的 OUI 说明改写**：理由不再是「拿不到 MAC」，而是 ARP 只能回答「网卡谁造的」，设备类型由型号、服务类型与端口组合交代得更准
+
+协议层在回环上用一个手写的假 SNMP agent 端到端验过 14 组场景（正常 walk、`ifIndex=200` 与 IP 段 200 的 base-128 多字节子 ID、单包 1155 字节的长格式响应、乱码与 request-id 不匹配的包被忽略、20 字节地址/全 0/`Counter32` 计为 skipped、`endOfMibView`、error-status 分开处理、无应答只等一轮、设备不前进时第二轮止损、非法网关不发包、条目上限截断、`toString` 不泄露 community 与网卡）；假 agent 那侧的 BER 是独立另写的，用来交叉校验而不是自洽。真实路由器的应答本轮没测过，见 README 的「本轮没能在真机上验证的」。
+
 ## v2.0.73 — 2026-11-25
 
 让 APK 真正按平板使用：平板可以旋转与分屏，手机仍保持原来的竖屏约束；RDP 在平板上第一次默认自适应分辨率，旋转/分屏时按当前窗口重新谈尺寸。顺带修掉一个此前没暴露的兼容性问题——x86/x86_64 平板因为缺 ARM 原生库，**整个工具箱会在启动时崩溃**，现在只禁用 RDP，其余工具照常。

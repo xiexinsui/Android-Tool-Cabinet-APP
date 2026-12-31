@@ -82,6 +82,26 @@ class SmbStreamService : Service() {
     private var link: SmbLink? = null
     private var displayName = ""
 
+    /** 当前这条流服务的是哪个文件（`主机|路径`）；换文件时要靠它判断能不能复用。 */
+    private var targetKey: String? = null
+
+    /** 有一条线程正在登录 + 起端口；此间的请求只排队，不能再起一条。 */
+    private var starting = false
+
+    /**
+     * [starting] 期间又来了新的、与当前目标不同的请求：等手上这条落地后换目标。
+     *
+     * 只留一个：用户连续点两个文件时，只有最后一次点的才是他想要的，被顶掉的那些当场报错，
+     * 不能让它悬在那里等一个永远不会来的回调。
+     */
+    private var pendingTarget: Triple<String, String, String>? = null
+    private val pendingReceivers = ArrayList<ResultReceiver>()
+
+    /** 每次开始建流 +1；回来的结果只对得上最新一次，过期的直接丢掉。 */
+    private var generation = 0
+
+    private val waiting = ArrayList<ResultReceiver>()
+
     private val idleWatch = object : Runnable {
         override fun run() {
             val current = proxy
@@ -111,51 +131,154 @@ class SmbStreamService : Service() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: "stream"
         @Suppress("DEPRECATION")
         val receiver = intent.getParcelableExtra<ResultReceiver>(EXTRA_RECEIVER)
-        displayName = name
+        val key = "$host|$path"
 
-        // 已经在跑：直接把现成地址回给调用方，别重复登录
+        // 已经在跑同一个文件：直接把现成地址回给调用方，别重复登录
         val running = proxy
-        if (running != null && running.alive) {
+        if (running != null && running.alive && targetKey == key) {
             startForeground(NOTIFICATION_ID, buildNotification(PLAYING))
             receiver?.send(RESULT_URL, Bundle().apply { putString("url", running.url) })
             return START_NOT_STICKY
         }
 
+        if (starting) {
+            // 上一条还在登录/起端口。放任它再起一条的话，先建好的那对 proxy/link
+            // 会被后来者直接覆盖掉，既没 stop 也没 release——一个代理 socket 加一个 hub 引用。
+            if (targetKey == key) {
+                // 同一个文件：一起等这一条的结果
+                receiver?.let { waiting.add(it) }
+            } else {
+                // 不同文件：只有最后一次点的才是用户想要的，之前排着的当场报错，
+                // 不能让它悬在那里等一个永远不会来的回调
+                supersedePending()
+                pendingTarget = Triple(host, path, name)
+                receiver?.let { pendingReceivers.add(it) }
+            }
+            return START_NOT_STICKY
+        }
+
+        // 换文件：旧的必须先收干净再建新的，否则用户拿到的是上一个片子的地址
+        if (running != null) {
+            dropStream()
+        }
+        targetKey = key
+        displayName = name
+        receiver?.let { waiting.add(it) }
+        startStream(host, path, name)
+        return START_NOT_STICKY
+    }
+
+    /** 把还在排队等「上一个目标」的调用方全部报错放掉。 */
+    private fun supersedePending() {
+        if (pendingReceivers.isEmpty()) {
+            return
+        }
+        val error = getString(R.string.smb_stream_superseded)
+        for (r in pendingReceivers) {
+            r.send(RESULT_ERROR, Bundle().apply { putString("error", error) })
+        }
+        pendingReceivers.clear()
+        pendingTarget = null
+    }
+
+    /** 登录 + 起端口。只在主线程上调用，前提是 [starting] 尚未置位。 */
+    private fun startStream(host: String, path: String, name: String) {
+        starting = true
+        generation++
+        val mine = generation
         startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.smb_stream_preparing)))
         Thread {
             var url: String? = null
             var error: String? = null
             try {
                 val acquired = SmbHub.acquire(this, host, host)
-                link = acquired
                 val started = SmbHttpProxy.start(acquired, path, name)
-                proxy = started
-                url = started.url
+                handler.post {
+                    if (mine != generation) {
+                        // 期间用户又换了目标：这条已经不该再挂到界面上，就地丢掉
+                        started.stop()
+                        SmbHub.release(acquired.host)
+                        return@post
+                    }
+                    link = acquired
+                    proxy = started
+                    deliver(started.url, null)
+                }
+                return@Thread
             } catch (e: Exception) {
                 error = SmbErrors.describe(this, e)
             }
-            val readyUrl = url
             val failure = error
             handler.post {
-                if (readyUrl != null) {
-                    startForeground(NOTIFICATION_ID, buildNotification(PLAYING))
-                    receiver?.send(RESULT_URL, Bundle().apply { putString("url", readyUrl) })
-                    handler.postDelayed(idleWatch, WATCH_INTERVAL_MS)
-                } else {
-                    receiver?.send(RESULT_ERROR, Bundle().apply { putString("error", failure) })
-                    stopSelf()
+                if (mine == generation) {
+                    deliver(null, failure)
                 }
             }
         }.apply { isDaemon = true }.start()
-        return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+    /** 把结果发给这一轮排队等的所有调用方，然后收尾（失败就停服务）。 */
+    private fun deliver(url: String?, error: String?) {
+        starting = false
+        val receivers = ArrayList(waiting)
+        waiting.clear()
+        val next = pendingTarget
+        if (url != null) {
+            if (next != null) {
+                // 这条已经建好了，但用户中途要的是另一个文件：整条丢掉再建新的。
+                // 等的是上一个文件的那批调用方必须当场收个结果，不然它们的「正在准备串流…」
+                // 会一直挂着，既不出选择器也不报错，receiver 也就一直泄到 onDestroy。
+                val superseded = getString(R.string.smb_stream_superseded)
+                for (r in receivers) {
+                    r.send(RESULT_ERROR, Bundle().apply { putString("error", superseded) })
+                }
+                pendingTarget = null
+                val queued = ArrayList(pendingReceivers)
+                pendingReceivers.clear()
+                waiting.addAll(queued)
+                dropStream()
+                targetKey = "${next.first}|${next.second}"
+                displayName = next.third
+                startStream(next.first, next.second, next.third)
+                return
+            }
+            startForeground(NOTIFICATION_ID, buildNotification(PLAYING))
+            for (r in receivers) {
+                r.send(RESULT_URL, Bundle().apply { putString("url", url) })
+            }
+            handler.postDelayed(idleWatch, WATCH_INTERVAL_MS)
+        } else {
+            for (r in receivers) {
+                r.send(RESULT_ERROR, Bundle().apply { putString("error", error) })
+            }
+            supersedePending()
+            targetKey = null
+            stopSelf()
+        }
+    }
+
+    /** 关掉当前这条流：代理与它占用的那条 hub 引用。 */
+    private fun dropStream() {
+        handler.removeCallbacks(idleWatch)
         proxy?.stop()
         proxy = null
         link?.let { SmbHub.release(it.host) }
         link = null
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        dropStream()
+        // 服务没了，还在等地址的调用方必须收到一个结果，否则浏览页会一直停在「准备中」
+        val error = getString(R.string.smb_stream_stopped)
+        for (r in waiting + pendingReceivers) {
+            r.send(RESULT_ERROR, Bundle().apply { putString("error", error) })
+        }
+        waiting.clear()
+        pendingReceivers.clear()
+        pendingTarget = null
+        targetKey = null
+        starting = false
         super.onDestroy()
     }
 

@@ -168,8 +168,13 @@ class SmbBrowseActivity : ComposeBaseActivity() {
     /** 每个目录滚到第几行，回来时接着看。 */
     private val scrollMarks = HashMap<String, Int>()
 
-    /** 后台静默刷新同一时刻只跑一条，避免来回切目录攒出一堆并发列目录。 */
-    private var silentInFlight = false
+    /**
+     * 后台静默刷新同一时刻只跑一条，避免来回切目录攒出一堆并发列目录。
+     *
+     * 必须是原子量：置位在主线程、复位在 [metadata] 工作线程，普通 var 既保证不了可见性
+     * （主线程可能一直读到一个过期的 true，刷新就再也不跑了），也不是「检查 + 置位」一步完成的。
+     */
+    private val silentInFlight = AtomicBoolean(false)
 
     /** 上次重建 options menu 时的目录：菜单里「收藏/取消收藏」的文案要跟着当前目录变。 */
     private var menuDir = "\u0000"
@@ -840,10 +845,9 @@ class SmbBrowseActivity : ComposeBaseActivity() {
      */
     private fun refreshSilently(path: String) {
         val client = link?.client ?: return
-        if (silentInFlight) {
+        if (!silentInFlight.compareAndSet(false, true)) {
             return
         }
-        silentInFlight = true
         snapshot.value = current.copy(refreshing = true)
         metadata.execute {
             var listing: SmbClient.Listing? = null
@@ -853,7 +857,7 @@ class SmbBrowseActivity : ComposeBaseActivity() {
                 // 静默失败，见方法注释
             }
             val result = listing
-            silentInFlight = false
+            silentInFlight.set(false)
             runOnUiThread {
                 if (isFinishing) {
                     return@runOnUiThread
@@ -1384,27 +1388,62 @@ class SmbBrowseActivity : ComposeBaseActivity() {
                               quiet: Boolean = false) {
         val client = link?.client ?: return
         val host = hostIp ?: return
-        val sink = try {
-            DownloadSink.create(this, item.name)
-        } catch (e: Exception) {
-            toast(SmbErrors.describe(this, e))
-            return
-        }
         ensureNotificationPermission()
-        TransferHub.enqueueDownload(this, host, getString(R.string.smb_downloading_format, item.name),
-                TransferHub.DownloadSpec(client, path, sink), done = { result ->
-                    if (result == null) {
-                        // 失败或取消：半截文件留着，面板上会给「重试」从断点继续
-                        return@enqueueDownload
+        // 建落点要问 MediaStore：公共目录那条路是 query + insert + query 三次事务。
+        // 批量下载时这就是每个文件三轮主线程 IPC（30 张照片 ≈ 90 次），所以整段放到工作线程，
+        // 建好了再回主线程入队
+        metadata.execute {
+            val sink = try {
+                DownloadSink.create(this, item.name)
+            } catch (e: Exception) {
+                val message = SmbErrors.describe(this, e)
+                runOnUiThread {
+                    if (!isFinishing) {
+                        toast(message)
                     }
-                    if (keepOnly) {
-                        if (!quiet) {
-                            toast(doneText(sink))
-                        }
-                    } else {
-                        offerOpen(sink)
-                    }
-                })
+                }
+                return@execute
+            }
+            runOnUiThread {
+                if (isFinishing) {
+                    // 页面已经关了：别把任务塞进一个没人看的队列，半截文件也一起收掉
+                    sink.discard()
+                    return@runOnUiThread
+                }
+                TransferHub.enqueueDownload(this, host,
+                        getString(R.string.smb_downloading_format, item.name),
+                        TransferHub.DownloadSpec(client, path, sink), done = { result ->
+                            // done 由 TransferHub.finish 在主线程回调，而任务是进程级的：
+                            // 用户下载中途退出页面，这个闭包会在 onDestroy 之后才跑。那时
+                            // metadata 已经 shutdown，再 execute 就是 RejectedExecutionException；
+                            // offerOpen 那条更直接，在已销毁的 Activity 上弹框是 BadTokenException。
+                            // 半截文件本来就要留着给「重试」续传，所以这里直接收手是对的。
+                            if (isFinishing || isDestroyed) {
+                                return@enqueueDownload
+                            }
+                            if (result == null) {
+                                // 失败或取消：半截文件留着，面板上会给「重试」从断点继续
+                                return@enqueueDownload
+                            }
+                            if (keepOnly) {
+                                if (quiet) {
+                                    return@enqueueDownload
+                                }
+                                // 完成文案里的大小也要问一次 provider，同样别在主线程问
+                                metadata.execute {
+                                    val text = doneText(sink)
+                                    runOnUiThread {
+                                        if (!isFinishing) {
+                                            toast(text)
+                                        }
+                                    }
+                                }
+                            } else {
+                                offerOpen(sink)
+                            }
+                        })
+            }
+        }
     }
 
     /** 「已保存 x（大小） · 位置」，大小问不到就只报名字。 */
@@ -1769,14 +1808,19 @@ class SmbBrowseActivity : ComposeBaseActivity() {
             toast(getString(R.string.smb_bad_name))
         } else {
             val at = dir
-            runTransfer(getString(R.string.smb_creating_format, name), done = { result ->
-                if (result != null) {
-                    toast(getString(R.string.smb_created_folder, name))
-                    afterWrite(at)
+            // 连接必须在入队时就取好：任务体是延后在线程池里跑的，那时 link 可能已经跟着
+            // 「换一台机器」切走了——路径来自旧机器、link 指向新机器，操作会打到对面那台
+            val client = link?.client
+            if (client != null) {
+                runTransfer(getString(R.string.smb_creating_format, name), done = { result ->
+                    if (result != null) {
+                        toast(getString(R.string.smb_created_folder, name))
+                        afterWrite(at)
+                    }
+                }) { _ ->
+                    client.createFolder(SmbClient.child(at, name, true))
+                    name
                 }
-            }) { _ ->
-                link!!.client.createFolder(SmbClient.child(at, name, true))
-                name
             }
         }
     }
@@ -1787,15 +1831,18 @@ class SmbBrowseActivity : ComposeBaseActivity() {
                     toast(getString(R.string.smb_bad_name))
                 } else {
                     val at = dir
-                    runTransfer(getString(R.string.smb_renaming_format, item.name),
-                            done = { result ->
-                                if (result != null) {
-                                    toast(getString(R.string.smb_renamed_format, item.name, name))
-                                    afterWrite(at)
-                                }
-                            }) { _ ->
-                        link!!.client.rename(path, name)
-                        name
+                    val client = link?.client
+                    if (client != null) {
+                        runTransfer(getString(R.string.smb_renaming_format, item.name),
+                                done = { result ->
+                                    if (result != null) {
+                                        toast(getString(R.string.smb_renamed_format, item.name, name))
+                                        afterWrite(at)
+                                    }
+                                }) { _ ->
+                            client.rename(path, name)
+                            name
+                        }
                     }
                 }
             }
@@ -1805,15 +1852,18 @@ class SmbBrowseActivity : ComposeBaseActivity() {
                 .setMessage(getString(R.string.smb_delete_confirm, item.name))
                 .setPositiveButton(R.string.smb_action_delete) { _, _ ->
                     val at = dir
-                    runTransfer(getString(R.string.smb_deleting_format, item.name),
-                            done = { result ->
-                                if (result != null) {
-                                    toast(getString(R.string.smb_deleted, item.name))
-                                    afterWrite(at)
-                                }
-                            }) { _ ->
-                        link!!.client.delete(path)
-                        item.name
+                    val client = link?.client
+                    if (client != null) {
+                        runTransfer(getString(R.string.smb_deleting_format, item.name),
+                                done = { result ->
+                                    if (result != null) {
+                                        toast(getString(R.string.smb_deleted, item.name))
+                                        afterWrite(at)
+                                    }
+                                }) { _ ->
+                            client.delete(path)
+                            item.name
+                        }
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -1977,7 +2027,9 @@ class SmbBrowseActivity : ComposeBaseActivity() {
                                 FileUtil.humanSize(settings.cacheLimitMb() * 1024L * 1024L)))
                         .setPositiveButton(R.string.smb_cache_clear) { _, _ ->
                             SmbSourceCache.clear(this)
+                            // 两份内存位图都得清：磁盘那份没了，内存里再留着就是「清完缓存占用没变」
                             SmbVideoThumbs.clear()
+                            SmbPdfThumbs.clear()
                             toast(getString(R.string.smb_cache_cleared))
                         }
                         .setNegativeButton(android.R.string.cancel, null)

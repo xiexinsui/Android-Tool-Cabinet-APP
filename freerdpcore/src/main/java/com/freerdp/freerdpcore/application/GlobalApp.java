@@ -17,6 +17,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -146,8 +147,13 @@ public class GlobalApp extends Application implements LibFreeRDP.EventListener
 
 		LibFreeRDP.setEventListener(this);
 
-		printJobMonitor = new PrintJobMonitor(file -> PrintNotificationHelper.notify(this, file));
-		printJobMonitor.startWatching();
+		// PrintJobMonitor 继承 FileObserver（API 29+），本工程 minSdk 24：
+		// 不加判断的话，API 24–28 的机器一启动就 NoSuchMethodError。低版本直接不启用打印监听。
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+		{
+			printJobMonitor = new PrintJobMonitor(file -> PrintNotificationHelper.notify(this, file));
+			printJobMonitor.startWatching();
+		}
 
 		// init screen receiver here (this can't be declared in AndroidManifest - refer to:
 		// http://thinkandroid.wordpress.com/2010/01/24/handling-screen-off-and-screen-on-intents/

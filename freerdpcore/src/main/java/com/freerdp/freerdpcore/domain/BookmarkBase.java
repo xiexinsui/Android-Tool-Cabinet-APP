@@ -286,6 +286,9 @@ public class BookmarkBase implements Parcelable, Cloneable
 
 	@Override public void writeToParcel(Parcel out, int flags)
 	{
+		// 布尔一律走 writeInt(x ? 1 : 0) / readInt() != 0，不用 Parcel.writeBoolean/readBoolean：
+		// 那两个是 API 29 才有的，本工程 minSdk 24，旧系统上一 Parcel 就 NoSuchMethodError。
+		// 写进去的都是 4 字节 int， Parcelable 格式不变。本文件四个 Parcelable 都是这个写法。
 		out.writeInt(type);
 		out.writeLong(id);
 		out.writeString(label);
@@ -299,9 +302,9 @@ public class BookmarkBase implements Parcelable, Cloneable
 		out.writeParcelable(debugSettings, flags);
 		out.writeString(hostname);
 		out.writeInt(port);
-		out.writeBoolean(enableGatewaySettings);
+		out.writeInt(enableGatewaySettings ? 1 : 0);
 		out.writeParcelable(gatewaySettings, flags);
-		out.writeBoolean(directConnect);
+		out.writeInt(directConnect ? 1 : 0);
 	}
 
 	// write to shared preferences
@@ -460,15 +463,15 @@ public class BookmarkBase implements Parcelable, Cloneable
 
 		public PerformanceFlags(Parcel parcel)
 		{
-			remotefx = parcel.readBoolean();
-			gfx = parcel.readBoolean();
-			h264 = parcel.readBoolean();
-			wallpaper = parcel.readBoolean();
-			theming = parcel.readBoolean();
-			fullWindowDrag = parcel.readBoolean();
-			menuAnimations = parcel.readBoolean();
-			fontSmoothing = parcel.readBoolean();
-			desktopComposition = parcel.readBoolean();
+			remotefx = parcel.readInt() != 0;
+			gfx = parcel.readInt() != 0;
+			h264 = parcel.readInt() != 0;
+			wallpaper = parcel.readInt() != 0;
+			theming = parcel.readInt() != 0;
+			fullWindowDrag = parcel.readInt() != 0;
+			menuAnimations = parcel.readInt() != 0;
+			fontSmoothing = parcel.readInt() != 0;
+			desktopComposition = parcel.readInt() != 0;
 		}
 
 		public boolean getRemoteFX()
@@ -568,15 +571,15 @@ public class BookmarkBase implements Parcelable, Cloneable
 
 		@Override public void writeToParcel(@NonNull Parcel out, int flags)
 		{
-			out.writeBoolean(remotefx);
-			out.writeBoolean(gfx);
-			out.writeBoolean(h264);
-			out.writeBoolean(wallpaper);
-			out.writeBoolean(theming);
-			out.writeBoolean(fullWindowDrag);
-			out.writeBoolean(menuAnimations);
-			out.writeBoolean(fontSmoothing);
-			out.writeBoolean(desktopComposition);
+			out.writeInt(remotefx ? 1 : 0);
+			out.writeInt(gfx ? 1 : 0);
+			out.writeInt(h264 ? 1 : 0);
+			out.writeInt(wallpaper ? 1 : 0);
+			out.writeInt(theming ? 1 : 0);
+			out.writeInt(fullWindowDrag ? 1 : 0);
+			out.writeInt(menuAnimations ? 1 : 0);
+			out.writeInt(fontSmoothing ? 1 : 0);
+			out.writeInt(desktopComposition ? 1 : 0);
 		}
 	}
 
@@ -848,9 +851,9 @@ public class BookmarkBase implements Parcelable, Cloneable
 		// Session Settings
 		public DebugSettings(@NonNull Parcel parcel)
 		{
-			asyncChannel = parcel.readBoolean();
-			asyncTransport = parcel.readBoolean();
-			asyncUpdate = parcel.readBoolean();
+			asyncChannel = parcel.readInt() != 0;
+			asyncTransport = parcel.readInt() != 0;
+			asyncUpdate = parcel.readInt() != 0;
 			debug = Objects.requireNonNull(parcel.readString());
 		}
 
@@ -907,9 +910,9 @@ public class BookmarkBase implements Parcelable, Cloneable
 
 		@Override public void writeToParcel(@NonNull Parcel out, int flags)
 		{
-			out.writeBoolean(asyncChannel);
-			out.writeBoolean(asyncTransport);
-			out.writeBoolean(asyncUpdate);
+			out.writeInt(asyncChannel ? 1 : 0);
+			out.writeInt(asyncTransport ? 1 : 0);
+			out.writeInt(asyncUpdate ? 1 : 0);
 			out.writeString(debug);
 		}
 	}
@@ -956,14 +959,14 @@ public class BookmarkBase implements Parcelable, Cloneable
 		public AdvancedSettings(@NonNull Parcel parcel)
 		{
 			loadBalanceInfo = Objects.requireNonNull(parcel.readString());
-			redirectSDCard = parcel.readBoolean();
+			redirectSDCard = parcel.readInt() != 0;
 			redirectSound = parcel.readInt();
-			redirectMicrophone = parcel.readBoolean();
-			redirectCamera = parcel.readBoolean();
-			redirectPrinter = parcel.readBoolean();
+			redirectMicrophone = parcel.readInt() != 0;
+			redirectCamera = parcel.readInt() != 0;
+			redirectPrinter = parcel.readInt() != 0;
 			security = parcel.readInt();
-			consoleMode = parcel.readBoolean();
-			vmConnectMode = parcel.readBoolean();
+			consoleMode = parcel.readInt() != 0;
+			vmConnectMode = parcel.readInt() != 0;
 			vmConnectGuid = Objects.requireNonNull(parcel.readString());
 			remoteProgram = Objects.requireNonNull(parcel.readString());
 			alternateShell = Objects.requireNonNull(parcel.readString());
@@ -1157,14 +1160,14 @@ public class BookmarkBase implements Parcelable, Cloneable
 		@Override public void writeToParcel(@NonNull Parcel out, int flags)
 		{
 			out.writeString(loadBalanceInfo);
-			out.writeBoolean(redirectSDCard);
+			out.writeInt(redirectSDCard ? 1 : 0);
 			out.writeInt(redirectSound);
-			out.writeBoolean(redirectMicrophone);
-			out.writeBoolean(redirectCamera);
-			out.writeBoolean(redirectPrinter);
+			out.writeInt(redirectMicrophone ? 1 : 0);
+			out.writeInt(redirectCamera ? 1 : 0);
+			out.writeInt(redirectPrinter ? 1 : 0);
 			out.writeInt(security);
-			out.writeBoolean(consoleMode);
-			out.writeBoolean(vmConnectMode);
+			out.writeInt(consoleMode ? 1 : 0);
+			out.writeInt(vmConnectMode ? 1 : 0);
 			out.writeString(vmConnectGuid);
 			out.writeString(remoteProgram);
 			out.writeString(alternateShell);

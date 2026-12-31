@@ -5,4 +5,5 @@
     <dimen name="meter_height">64dp</dimen>
     <dimen name="spectrum_height">88dp</dimen>
     <dimen name="curve_height">160dp</dimen>
+    <dimen name="scope_height">120dp</dimen>
 </resources>

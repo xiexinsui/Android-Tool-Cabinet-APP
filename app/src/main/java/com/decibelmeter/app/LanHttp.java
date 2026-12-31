@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -30,7 +31,8 @@ import javax.net.ssl.X509TrustManager;
  *   <li>需要同时拿到证书主题、状态行与原始响应头；</li>
  *   <li>要严格控制超时与响应体上限，不能让一台坏掉的路由器把识别流程拖住。</li>
  * </ul>
- * 这里信任所有证书仅用于「读公开的设备描述」，不参与登录、下载或任何凭据交换。
+ * 这里对**内网目标**信任所有证书，仅用于「读公开的设备描述」，不参与登录、下载或任何凭据交换；
+ * 目标不是内网地址时走系统默认的校验链（见 [isLocalTarget]）。
  */
 final class LanHttp {
 
@@ -54,8 +56,7 @@ final class LanHttp {
         Response response = new Response();
         Socket socket = null;
         try {
-            socket = https ? tlsSocket() : new Socket();
-            socket.connect(new InetSocketAddress(host, port), timeoutMillis);
+            socket = openSocket(host, port, https, timeoutMillis);
             socket.setSoTimeout(timeoutMillis);
             if (socket instanceof SSLSocket) {
                 SSLSocket ssl = (SSLSocket) socket;
@@ -244,9 +245,55 @@ final class LanHttp {
         return null;
     }
 
-    /** 只为读取设备自签证书下的公开页面；不做主机名校验。 */
-    private static Socket tlsSocket() throws Exception {
-        TrustManager trustAll = new X509TrustManager() {
+    /**
+     * 只为读取设备自签证书下的公开页面；不做主机名校验。
+     *
+     * 但**只对内网目标**这么干。设备管理页用自签证书是常态，可「信任任何证书」这件事本身
+     * 只有在对方确实是局域网里的设备时才可接受：手填的外网地址、设备在 SSDP LOCATION 里
+     * 塞的远程地址，一律走系统默认的校验链，宁可不读也不能盲信。
+     */
+    /**
+     * 建连并把 TCP 接上。
+     *
+     * 名字只解析一次，判定与连接共用同一个 {@link InetAddress}：原先是 tlsSocket 里
+     * getAllByName 判一次、connect 再按主机名解析一次，两次结果可以不一样——DNS 重绑定就能
+     * 让「判定为内网、于是信任任意证书」落到一个外网地址上。顺带也省掉每次探测的一趟解析。
+     */
+    private static Socket openSocket(String host, int port, boolean https, int timeoutMillis)
+            throws Exception {
+        // 解析失败（UnknownHostException）直接往外抛：一个地址都没解析出来就没有可试的
+        InetAddress[] addresses = InetAddress.getAllByName(host);
+        IOException last = null;
+        for (InetAddress address : addresses) {
+            Socket socket = null;
+            try {
+                socket = https ? tlsSocket(address) : new Socket();
+                socket.connect(new InetSocketAddress(address, port), timeoutMillis);
+                return socket;
+            } catch (IOException e) {
+                // 多地址时逐个试：IPv6 那条不通不该让整个探测失败
+                last = e;
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                        // 连着都建不起来，关不掉没有后果
+                    }
+                }
+            }
+        }
+        throw last != null ? last : new IOException("无法解析 " + host);
+    }
+
+    private static Socket tlsSocket(InetAddress address) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, isLocalTarget(address) ? new TrustManager[]{trustAll()} : null,
+                new SecureRandom());
+        return context.getSocketFactory().createSocket();
+    }
+
+    private static X509TrustManager trustAll() {
+        return new X509TrustManager() {
             @Override
             public void checkClientTrusted(X509Certificate[] chain, String authType) {
             }
@@ -260,8 +307,30 @@ final class LanHttp {
                 return new X509Certificate[0];
             }
         };
-        SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, new TrustManager[]{trustAll}, new SecureRandom());
-        return context.getSocketFactory().createSocket();
+    }
+
+    /**
+     * 目标是不是局域网里的设备。解析不出来的一律算不是（宁可走严格校验）。
+     *
+     * 比 JDK 那三个 is*Address() 多认两段：isSiteLocalAddress 只覆盖 IPv4 的
+     * 10/8、172.16/12、192.168/16 与 IPv6 的 fec0::/10（已废弃），漏掉了现在真在用的
+     * IPv6 ULA（fc00::/7）和运营商级 NAT 的 100.64/10——只靠这两个地址的设备会被误判成
+     * 外网，于是自签证书读不了。
+     */
+    private static boolean isLocalTarget(InetAddress address) {
+        if (address.isLoopbackAddress() || address.isSiteLocalAddress()
+                || address.isLinkLocalAddress() || isCgnat(address)) {
+            return true;
+        }
+        byte[] raw = address.getAddress();
+        // IPv6 ULA：fc00::/7，看首字节高两位是否为 1111 111x
+        return raw.length == 16 && (raw[0] & 0xFE) == 0xFC;
+    }
+
+    /** 运营商级 NAT 保留段 100.64.0.0/10。 */
+    private static boolean isCgnat(InetAddress address) {
+        byte[] raw = address.getAddress();
+        return raw.length == 4 && (raw[0] & 0xFF) == 100
+                && (raw[1] & 0xFF) >= 64 && (raw[1] & 0xFF) <= 127;
     }
 }

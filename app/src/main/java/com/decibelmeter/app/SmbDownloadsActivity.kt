@@ -323,12 +323,25 @@ class SmbDownloadsActivity : ComposeBaseActivity() {
     }
 
     private fun copyPath(entry: DownloadItem) {
-        val path = File(Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS), DownloadSink.PUBLIC_FOLDER + "/" + entry.name)
-                .absolutePath
+        val path = fileOf(entry)?.absolutePath ?: entry.uri.toString()
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(entry.name, path))
         Toast.makeText(this, R.string.smb_copy_path_done, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 一条已下载项对应的真实文件；公共目录那条路（API 29+）拿不到也不需要。
+     *
+     * Android 9 及以下的下载落在应用私有目录（见 [queryDownloads]），不是公共 `下载/工具箱`——
+     * 以前这里按公共目录拼路径，于是「复制路径」粘出来一个不存在的路径、「删除」必然失败，
+     * 而列表明明是列得出来的（它读的就是私有目录）。
+     */
+    private fun fileOf(entry: DownloadItem): File? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return null
+        }
+        val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return null
+        return File(dir, entry.name)
     }
 
     private fun confirmDelete(entry: DownloadItem) {
@@ -345,9 +358,7 @@ class SmbDownloadsActivity : ComposeBaseActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     contentResolver.delete(entry.uri, null, null) > 0
                 } else {
-                    File(Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_DOWNLOADS),
-                            DownloadSink.PUBLIC_FOLDER + "/" + entry.name).delete()
+                    fileOf(entry)?.delete() == true
                 }
             } catch (e: SecurityException) {
                 // 属于别的应用创建的下载项时系统会拒绝，界面如实说一声

@@ -58,6 +58,12 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
 
         <activity
+            android:name=".LatencyActivity"
+            android:exported="false"
+            android:label="@string/title_latency"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <activity
             android:name=".DnsActivity"
             android:exported="false"
             android:label="@string/title_dns"

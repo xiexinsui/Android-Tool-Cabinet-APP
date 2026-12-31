@@ -327,36 +327,52 @@ class SmbPreviewActivity : ComposeBaseActivity() {
             toast(getString(R.string.smb_transfer_running))
             return
         }
-        val sink = try {
-            DownloadSink.create(this, entry.name)
-        } catch (e: Exception) {
-            toast(SmbErrors.describe(this, e))
-            return
-        }
         ui.value = ui.value.copy(busy = true)
         toast(getString(R.string.preview_preparing, entry.name))
-        TransferHub.enqueueDownload(this, host,
-                getString(R.string.smb_downloading_format, entry.name),
-                TransferHub.DownloadSpec(client, entry.path, sink), done = { result ->
+        // 建落点要问 MediaStore（query + insert + query 三次事务），别压在点击回调的主线程上；
+        // 建好了再回主线程入队
+        worker.execute {
+            val sink = try {
+                DownloadSink.create(this, entry.name)
+            } catch (e: Exception) {
+                val message = SmbErrors.describe(this, e)
+                runOnUiThread {
                     ui.value = ui.value.copy(busy = false)
-                    if (result == null) {
-                        // 失败或取消：半截文件留着，传输面板上有「重试」，这里不再补一句提示
-                        return@enqueueDownload
+                    if (!isFinishing) {
+                        toast(message)
                     }
-                    val size = sink.size()
-                    val text = if (size >= 0) {
-                        getString(R.string.smb_download_done_format, sink.label,
-                                FileUtil.humanSize(size))
-                    } else {
-                        sink.label
-                    }
-                    if (keepOnly) {
-                        toast("$text · ${sink.location}")
-                    } else if (FileShare.openUri(this, sink.contentUri(this),
-                                    FileUtil.mimeOf(sink.label)) == FileShare.NO_APP) {
-                        toast(getString(R.string.share_no_app, sink.label))
-                    }
-                })
+                }
+                return@execute
+            }
+            runOnUiThread {
+                if (isFinishing) {
+                    sink.discard()
+                    return@runOnUiThread
+                }
+                TransferHub.enqueueDownload(this, host,
+                        getString(R.string.smb_downloading_format, entry.name),
+                        TransferHub.DownloadSpec(client, entry.path, sink), done = { result ->
+                            ui.value = ui.value.copy(busy = false)
+                            if (result == null) {
+                                // 失败或取消：半截文件留着，传输面板上有「重试」，这里不再补一句提示
+                                return@enqueueDownload
+                            }
+                            val size = sink.size()
+                            val text = if (size >= 0) {
+                                getString(R.string.smb_download_done_format, sink.label,
+                                        FileUtil.humanSize(size))
+                            } else {
+                                sink.label
+                            }
+                            if (keepOnly) {
+                                toast("$text · ${sink.location}")
+                            } else if (FileShare.openUri(this, sink.contentUri(this),
+                                            FileUtil.mimeOf(sink.label)) == FileShare.NO_APP) {
+                                toast(getString(R.string.share_no_app, sink.label))
+                            }
+                        })
+            }
+        }
     }
 
     private fun copyText(text: String) {

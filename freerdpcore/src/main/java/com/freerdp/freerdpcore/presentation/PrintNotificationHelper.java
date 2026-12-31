@@ -17,6 +17,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.FileProvider;
@@ -34,6 +35,9 @@ public class PrintNotificationHelper
 
 	public static void ensureChannel(Context ctx)
 	{
+		// NotificationChannel 是 API 26+；24–25 上通知本来就不需要频道，直接跳过。
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
+			return;
 		NotificationManager nm = ctx.getSystemService(NotificationManager.class);
 		if (nm.getNotificationChannel(CHANNEL_ID) != null)
 			return;

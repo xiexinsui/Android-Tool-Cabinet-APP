@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -79,6 +80,10 @@ public class LanScanActivity extends BaseActivity {
     private static final int MENU_FILTER = Menu.FIRST + 7;
     private static final int MENU_SORT = Menu.FIRST + 8;
     private static final int MENU_EXPORT = Menu.FIRST + 9;
+    private static final int MENU_MAC_FROM_ROUTER = Menu.FIRST + 10;
+
+    /** busyIp 在这里当「有活干」的哨兵用：SNMP 回填针对整张表，不属于任何一台设备. */
+    private static final String BUSY_ROUTER_MAC = "*";
 
     private static final int FILTER_ALL = 0;
     private static final int FILTER_SMB = 1;
@@ -218,6 +223,7 @@ public class LanScanActivity extends BaseActivity {
                 .setChecked(devices.usableOnly());
         menu.add(0, MENU_FILTER, 0, R.string.lan_menu_filter);
         menu.add(0, MENU_SORT, 0, R.string.lan_menu_sort);
+        menu.add(0, MENU_MAC_FROM_ROUTER, 0, R.string.lan_menu_router_mac);
         menu.add(0, MENU_EXPORT, 0, R.string.lan_menu_export);
         // 合并成一个入口后，这两个页面从扫描页进：共享簿与连接簿都是「不针对某台具体设备」时的去处
         menu.add(0, MENU_SHARES, 0, R.string.lan_menu_shares);
@@ -249,6 +255,9 @@ public class LanScanActivity extends BaseActivity {
                 return true;
             case MENU_SORT:
                 showSortDialog();
+                return true;
+            case MENU_MAC_FROM_ROUTER:
+                fetchMacsFromRouter(SnmpMac.DEFAULT_COMMUNITY);
                 return true;
             case MENU_EXPORT:
                 exportResults();
@@ -586,10 +595,7 @@ public class LanScanActivity extends BaseActivity {
             }
             host.identityChanged = host.identityChanged || old.identityChanged;
         }
-        String savedMac = devices.macFor(host.ip);
-        if (savedMac != null && host.mac != null && !savedMac.equalsIgnoreCase(host.mac)) {
-            host.identityChanged = true;
-        }
+        recheckIdentity(host);
         host.gateway = host.ip.equals(gateway);
         boolean knownByIdentity = knownIdentities.contains(identityOf(host));
         boolean knownByIp = host.mac != null
@@ -597,6 +603,17 @@ public class LanScanActivity extends BaseActivity {
         host.newDevice = knownBaseline && !knownByIdentity && !knownByIp;
         hosts.put(host.ip, host);
         refreshList();
+    }
+
+    /**
+     * 已存记录与当前 MAC 不一致就是「同一个 IP 换了设备」，连远程桌面前要先确认旧的凭据。
+     * 合并与 SNMP 回填两条路都要走它：不然手动补上 MAC 之后再连，这条确认就形同虚设。
+     */
+    private void recheckIdentity(LanHost host) {
+        String savedMac = devices.macFor(host.ip);
+        if (savedMac != null && host.mac != null && !savedMac.equalsIgnoreCase(host.mac)) {
+            host.identityChanged = true;
+        }
     }
 
     private void refreshList() {
@@ -1229,6 +1246,107 @@ public class LanScanActivity extends BaseActivity {
                     toast(getString(R.string.lan_mac_saved));
                 })
                 .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    /**
+     * 问一次网关的 ARP 表，给列表里缺 MAC 的设备补上地址。
+     *
+     * 路由器替整段维护这张表，比求每台设备各自配合可靠得多：设备可以关 NetBIOS、可以不回
+     * mDNS/SSDP，但它要上网就必须在路由器里留一条 ARP。刻意只在用户点菜单时发包，不参与
+     * 每轮扫描——SNMP 是对网关的额外行为，得由用户自己决定要不要做。
+     */
+    private void fetchMacsFromRouter(final String community) {
+        if (scanning || busyIp != null) {
+            toast(getString(R.string.lan_busy));
+            return;
+        }
+        if (TextUtils.isEmpty(gateway)) {
+            tvStatus.setText(getString(R.string.lan_router_mac_no_gateway));
+            return;
+        }
+        busyIp = BUSY_ROUTER_MAC;
+        tvStatus.setText(getString(R.string.lan_router_mac_running));
+        final String target = gateway;
+        probes.execute(() -> {
+            final SnmpMac.Result result = SnmpMac.walkArp(target, community,
+                    SnmpMac.ARP_TIMEOUT_MS, SnmpMac.MAX_ENTRIES);
+            runOnUiThread(() -> {
+                if (isFinishing()) {
+                    return;
+                }
+                busyIp = null;
+                // 只要问到了可用条目就用起来（含单次上限截断），一条都没拿到才追问团体名
+                if (SnmpMac.DEFAULT_COMMUNITY.equals(community) && !result.hasAnything()
+                        && result.status != SnmpMac.Status.NO_GATEWAY) {
+                    showCommunityDialog(result);
+                    return;
+                }
+                applyRouterMacs(result);
+            });
+        });
+    }
+
+    /** 只补空的：手动填的与本轮实测到的一律不覆盖，ARP 表项可能比实测更旧. */
+    private void applyRouterMacs(SnmpMac.Result result) {
+        int filled = 0;
+        Map<String, String> persist = new HashMap<>();
+        for (Map.Entry<String, String> entry : result.byIp.entrySet()) {
+            LanHost host = hosts.get(entry.getKey());
+            if (host == null || !TextUtils.isEmpty(host.mac)) {
+                continue;
+            }
+            host.mac = entry.getValue();
+            recheckIdentity(host);
+            filled++;
+            if (host.favorite || host.manual) {
+                persist.put(host.ip, host.mac);
+            }
+        }
+        // 普通扫描项不落盘：save() 对它们是删除语义，下一轮重新问一次只是一轮 UDP
+        devices.putMacs(persist);
+        refreshList();
+        tvStatus.setText(describeRouterMacs(result, filled));
+    }
+
+    private String describeRouterMacs(SnmpMac.Result result, int filled) {
+        switch (result.status) {
+            case TIMEOUT:
+                return getString(R.string.lan_router_mac_unsupported);
+            case REJECTED:
+                return getString(R.string.lan_router_mac_rejected);
+            case NO_GATEWAY:
+                return getString(R.string.lan_router_mac_no_gateway);
+            case MALFORMED:
+            case EMPTY:
+                return getString(R.string.lan_router_mac_empty_format, result.skipped);
+            default:
+                return filled == 0
+                        ? getString(R.string.lan_router_mac_none, result.byIp.size())
+                        : getString(result.status == SnmpMac.Status.PARTIAL
+                                ? R.string.lan_router_mac_partial_format
+                                : R.string.lan_router_mac_format, filled, result.byIp.size());
+        }
+    }
+
+    private void showCommunityDialog(final SnmpMac.Result failed) {
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setHint(SnmpMac.DEFAULT_COMMUNITY);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.lan_router_mac_community_title)
+                .setMessage(R.string.lan_router_mac_community_hint)
+                .setView(input)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    String community = input.getText().toString().trim();
+                    if (community.isEmpty()) {
+                        applyRouterMacs(failed);
+                        return;
+                    }
+                    fetchMacsFromRouter(community);
+                })
+                .setNegativeButton(android.R.string.cancel, (dialog, which) ->
+                        applyRouterMacs(failed))
                 .show();
     }
 
